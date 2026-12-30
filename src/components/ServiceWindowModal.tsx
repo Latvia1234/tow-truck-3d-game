@@ -27,7 +27,9 @@ import { QuickTimeMiniGame } from './QuickTimeMiniGame';
 
 export interface EncounterOutcome {
   encounterId: string;
+  npcName: string;
   claimedRecordIds: string[];
+  baseFee: number;
   cashEarned: number;
   reputationDelta: number;
   summary: string;
@@ -75,6 +77,8 @@ export function ServiceWindowModal({
   const [activeQte, setActiveQte] = useState<{ beats: QteBeat[]; baseFee: number } | null>(null);
   const [resolution, setResolution] = useState<{
     npcReply: string;
+    npcName: string;
+    baseFee: number;
     cashEarned: number;
     reputationDelta: number;
     summary: string;
@@ -116,11 +120,13 @@ export function ServiceWindowModal({
       return;
     }
 
-    if (out.cashEarned > 0) soundEngine.playCashRegister();
+    if (out.cashEarned > 0) soundEngine.playNotificationChime();
     setNpcLine(out.npcReply);
     setChoices([]);
     setResolution({
       npcReply: out.npcReply,
+      npcName: activeEncounter.npcName,
+      baseFee: activeEncounter.baseFee,
       cashEarned: out.cashEarned,
       reputationDelta: out.reputationDelta,
       summary: out.summary,
@@ -146,7 +152,7 @@ export function ServiceWindowModal({
       npcReply =
         'Alright, alright! You got reflexes—I am backing off! Here is the full fee plus your hazard surcharge.';
       summary = `Perfect ${hits}/${total} defense! Earned +$${hazardBonus} hazard bonus & high respect.`;
-      soundEngine.playCashRegister();
+      soundEngine.playNotificationChime();
     } else if (hits >= total - 1) {
       const hazardBonus = Math.round(35 * mult);
       cashEarned = activeQte.baseFee + hazardBonus;
@@ -154,7 +160,7 @@ export function ServiceWindowModal({
       npcReply =
         'Okay, fine—cooling down! Take the full impound fee and let me get my keys.';
       summary = `Solid ${hits}/${total} defense calmed the driver and secured full fee + bonus.`;
-      soundEngine.playCashRegister();
+      soundEngine.playNotificationChime();
     } else {
       cashEarned = Math.round(activeQte.baseFee * 0.7);
       reputationDelta = -4;
@@ -166,6 +172,8 @@ export function ServiceWindowModal({
     setNpcLine(npcReply);
     setResolution({
       npcReply,
+      npcName: activeEncounter.npcName,
+      baseFee: activeEncounter.baseFee,
       cashEarned,
       reputationDelta,
       summary,
@@ -181,7 +189,9 @@ export function ServiceWindowModal({
     setResolution(null);
     onResolveEncounter({
       encounterId: done.encounterId,
+      npcName: done.npcName,
       claimedRecordIds: done.claimedRecordIds,
+      baseFee: done.baseFee,
       cashEarned: done.cashEarned,
       reputationDelta: done.reputationDelta,
       summary: done.summary,
@@ -350,30 +360,58 @@ export function ServiceWindowModal({
                 <div className="space-y-3 rounded-2xl border border-meadow-green/45 bg-meadow-green/10 p-4">
                   <div className="flex items-center gap-2 text-meadow-green">
                     <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
-                    <span className="font-display text-sm font-extrabold">Claim Settled</span>
+                    <span className="font-display text-sm font-extrabold">
+                      Claim Settled — Ready at Cash Box
+                    </span>
                   </div>
                   <p className="text-xs text-parchment/85">{resolution.summary}</p>
-                  <div className="flex items-center gap-3 pt-1">
-                    <span className="rounded-lg bg-meadow-green/20 px-3 py-1 font-display text-sm font-extrabold text-meadow-green tabular-nums">
-                      +${resolution.cashEarned}
-                    </span>
+                  <div className="space-y-1 rounded-xl border border-parchment/12 bg-harbor-950/60 px-3 py-2 text-xs tabular-nums">
+                    <div className="flex justify-between text-parchment/75">
+                      <span>Base Tow &amp; Impound Fee</span>
+                      <span className="font-semibold">${resolution.baseFee}</span>
+                    </div>
+                    {resolution.cashEarned !== resolution.baseFee && (
+                      <div className="flex justify-between text-parchment/75">
+                        <span>
+                          {resolution.cashEarned > resolution.baseFee
+                            ? 'Negotiation / Hazard Bonus'
+                            : 'Fee Discount / Fine Adjustment'}
+                        </span>
+                        <span
+                          className={`font-semibold ${
+                            resolution.cashEarned > resolution.baseFee
+                              ? 'text-meadow-green'
+                              : 'text-amber-glow'
+                          }`}
+                        >
+                          {resolution.cashEarned > resolution.baseFee ? '+' : '-'}$
+                          {Math.abs(resolution.cashEarned - resolution.baseFee)}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex justify-between border-t border-parchment/12 pt-1 font-display font-extrabold text-meadow-green">
+                      <span>Total Placed in Cash Box</span>
+                      <span>+${resolution.cashEarned}</span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3">
                     <span
-                      className={`rounded-lg px-3 py-1 font-display text-sm font-extrabold tabular-nums ${
+                      className={`rounded-lg px-3 py-1 font-display text-xs font-extrabold tabular-nums ${
                         resolution.reputationDelta >= 0
                           ? 'bg-amber-tow/20 text-amber-glow'
                           : 'bg-impound-coral/20 text-impound-coral'
                       }`}
                     >
                       {resolution.reputationDelta >= 0 ? '+' : ''}
-                      {resolution.reputationDelta} Rep
+                      {resolution.reputationDelta} Reputation
                     </span>
                   </div>
                   <button
                     type="button"
                     onClick={handleCollectAndContinue}
-                    className="mt-2 flex min-h-[48px] w-full items-center justify-center rounded-xl bg-amber-tow font-display text-sm font-extrabold text-harbor-950 hover:bg-amber-glow"
+                    className="mt-2 flex min-h-[48px] w-full items-center justify-center rounded-xl bg-meadow-green font-display text-sm font-extrabold text-harbor-950 hover:opacity-95"
                   >
-                    {encounters.length > 1 ? 'Collect Fee & Call Next Citizen' : 'Collect Fee & Complete'}
+                    Place Payment in Cash Box →
                   </button>
                 </div>
               ) : (

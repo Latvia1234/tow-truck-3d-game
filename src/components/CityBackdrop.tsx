@@ -19,6 +19,7 @@ export interface GameWorldHandle {
   markCallsRead: () => void;
   releaseImpoundBays: (bayIndices: number[]) => void;
   triggerCameraShake: (trauma?: number) => void;
+  triggerCashBoxOpened: () => void;
 }
 
 interface CityBackdropProps {
@@ -29,10 +30,12 @@ interface CityBackdropProps {
   winchLevel: number;
   payoutLevel: number;
   pendingClaimsCount: number;
+  pendingCashBoxAmount: number;
   onMetrics: (metrics: PerformanceMetrics) => void;
   onHudUpdate: (hud: GameplayHudState) => void;
   onImpoundDeposit: (payload: ImpoundDepositPayload) => void;
   onOpenServiceWindow: () => void;
+  onCollectCashBox: () => void;
   onTogglePhone: () => void;
   onToast: (message: string) => void;
 }
@@ -46,10 +49,12 @@ export const CityBackdrop = forwardRef<GameWorldHandle, CityBackdropProps>(funct
     winchLevel,
     payoutLevel,
     pendingClaimsCount,
+    pendingCashBoxAmount,
     onMetrics,
     onHudUpdate,
     onImpoundDeposit,
     onOpenServiceWindow,
+    onCollectCashBox,
     onTogglePhone,
     onToast,
   },
@@ -63,6 +68,7 @@ export const CityBackdrop = forwardRef<GameWorldHandle, CityBackdropProps>(funct
     onHudUpdate,
     onImpoundDeposit,
     onOpenServiceWindow,
+    onCollectCashBox,
     onTogglePhone,
     onToast,
   });
@@ -71,6 +77,7 @@ export const CityBackdrop = forwardRef<GameWorldHandle, CityBackdropProps>(funct
     onHudUpdate,
     onImpoundDeposit,
     onOpenServiceWindow,
+    onCollectCashBox,
     onTogglePhone,
     onToast,
   };
@@ -89,6 +96,7 @@ export const CityBackdrop = forwardRef<GameWorldHandle, CityBackdropProps>(funct
       markCallsRead: () => engineRef.current?.markCallsRead(),
       releaseImpoundBays: (bayIndices) => engineRef.current?.releaseImpoundBays(bayIndices),
       triggerCameraShake: (trauma) => engineRef.current?.triggerCameraShake(trauma),
+      triggerCashBoxOpened: () => engineRef.current?.triggerCashBoxOpened(),
     }),
     [],
   );
@@ -102,6 +110,7 @@ export const CityBackdrop = forwardRef<GameWorldHandle, CityBackdropProps>(funct
       onHudUpdate: (h) => callbacksRef.current.onHudUpdate(h),
       onImpoundDeposit: (p) => callbacksRef.current.onImpoundDeposit(p),
       onOpenServiceWindow: () => callbacksRef.current.onOpenServiceWindow(),
+      onCollectCashBox: () => callbacksRef.current.onCollectCashBox(),
       onTogglePhone: () => callbacksRef.current.onTogglePhone(),
       onToast: (msg) => callbacksRef.current.onToast(msg),
     });
@@ -134,6 +143,10 @@ export const CityBackdrop = forwardRef<GameWorldHandle, CityBackdropProps>(funct
   useEffect(() => {
     engineRef.current?.setPendingClaimsCount(pendingClaimsCount);
   }, [pendingClaimsCount]);
+
+  useEffect(() => {
+    engineRef.current?.setPendingCashBoxAmount(pendingCashBoxAmount);
+  }, [pendingCashBoxAmount]);
 
   return (
     <div

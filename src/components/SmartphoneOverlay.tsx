@@ -41,10 +41,10 @@ interface SmartphoneOverlayProps {
 }
 
 const MAP_SIZE = 296;
-const WORLD_HALF = 56;
+const WORLD_HALF = 126;
 
 function worldToMap(wx: number, wz: number): { x: number; y: number } {
-  const pad = 16;
+  const pad = 12;
   const usable = MAP_SIZE - pad * 2;
   const nx = (wx + WORLD_HALF) / (WORLD_HALF * 2);
   const nz = (wz + WORLD_HALF) / (WORLD_HALF * 2);
@@ -285,10 +285,12 @@ export function SmartphoneOverlay({
                 <rect width={MAP_SIZE} height={MAP_SIZE} fill="#1b3036" />
 
                 {[
-                  { x: -40, z: -40, w: 34, h: 34, label: 'BAKERY', fill: '#2a3d49' },
-                  { x: 6, z: -40, w: 34, h: 34, label: 'CAR DUMP', fill: '#333b30' },
-                  { x: -40, z: 6, w: 34, h: 34, label: 'AUTO / MKT', fill: '#2a3d49' },
-                  { x: 6, z: 6, w: 34, h: 34, label: 'CIVIC PLAZA', fill: '#2a3d49' },
+                  { x: -105, z: -105, w: 98, h: 98, label: 'DOWNTOWN', fill: '#23384a' },
+                  { x: 7, z: -49, w: 42, h: 42, label: 'CAR DUMP', fill: '#354032' },
+                  { x: 7, z: -105, w: 42, h: 42, label: 'FREIGHT', fill: '#2c3944' },
+                  { x: -105, z: 7, w: 98, h: 98, label: 'COMMERCIAL', fill: '#2a3c48' },
+                  { x: 7, z: 7, w: 98, h: 98, label: 'RESIDENTIAL', fill: '#253c38' },
+                  { x: 63, z: -105, w: 42, h: 98, label: 'EAST HILLS', fill: '#253c38' },
                 ].map((blk) => {
                   const tl = worldToMap(blk.x, blk.z);
                   const br = worldToMap(blk.x + blk.w, blk.z + blk.h);
@@ -299,7 +301,7 @@ export function SmartphoneOverlay({
                         y={tl.y}
                         width={br.x - tl.x}
                         height={br.y - tl.y}
-                        rx={5}
+                        rx={4}
                         fill={blk.fill}
                         stroke="rgba(247,243,233,0.12)"
                         strokeWidth={1}
@@ -308,9 +310,9 @@ export function SmartphoneOverlay({
                         x={(tl.x + br.x) / 2}
                         y={(tl.y + br.y) / 2 + 3}
                         textAnchor="middle"
-                        fontSize="7.5"
+                        fontSize="7"
                         fontWeight="700"
-                        fill="rgba(247,243,233,0.4)"
+                        fill="rgba(247,243,233,0.44)"
                       >
                         {blk.label}
                       </text>
@@ -318,28 +320,28 @@ export function SmartphoneOverlay({
                   );
                 })}
 
-                {[-46, 0, 46].map((axis) => {
+                {[-112, -56, 0, 56, 112].map((axis) => {
                   const p = worldToMap(axis, axis);
-                  const lo = worldToMap(-52, -52);
-                  const hi = worldToMap(52, 52);
+                  const lo = worldToMap(-118, -118);
+                  const hi = worldToMap(118, 118);
                   return (
-                    <g key={axis} stroke="#364656" strokeWidth={10} strokeLinecap="round">
+                    <g key={axis} stroke="#364656" strokeWidth={6} strokeLinecap="round">
                       <line x1={p.x} y1={lo.y} x2={p.x} y2={hi.y} />
                       <line x1={lo.x} y1={p.y} x2={hi.x} y2={p.y} />
                     </g>
                   );
                 })}
 
-                {[-46, 0, 46].map((axis) => {
+                {[-112, -56, 0, 56, 112].map((axis) => {
                   const p = worldToMap(axis, axis);
-                  const lo = worldToMap(-50, -50);
-                  const hi = worldToMap(50, 50);
+                  const lo = worldToMap(-116, -116);
+                  const hi = worldToMap(116, 116);
                   return (
                     <g
                       key={`d-${axis}`}
-                      stroke="rgba(244,190,55,0.38)"
-                      strokeWidth={1}
-                      strokeDasharray="4 4"
+                      stroke="rgba(244,190,55,0.34)"
+                      strokeWidth={0.8}
+                      strokeDasharray="3 3"
                     >
                       <line x1={p.x} y1={lo.y} x2={p.x} y2={hi.y} />
                       <line x1={lo.x} y1={p.y} x2={hi.x} y2={p.y} />

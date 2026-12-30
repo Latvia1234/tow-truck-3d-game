@@ -4,12 +4,12 @@ interface MiniRadarProps {
   hud: GameplayHudState;
 }
 
-const WORLD_SPAN = 60; // maps -60..+60 into radar circle
+const WORLD_SPAN = 132; // maps -132..+132 into radar circle
 
 export function MiniRadar({ hud }: MiniRadarProps) {
   const size = 104;
   const center = size / 2;
-  const scale = (size / 2 - 10) / WORLD_SPAN;
+  const scale = (size / 2 - 8) / WORLD_SPAN;
 
   const toRadar = (wx: number, wz: number) => ({
     x: center + wx * scale,
@@ -27,13 +27,13 @@ export function MiniRadar({ hud }: MiniRadarProps) {
       style={{ width: size, height: size }}
     >
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
-        {/* Road grid reference lines (-46, 0, +46) */}
-        {[-46, 0, 46].map((axis) => {
+        {/* Expanded 5x5 city road grid reference lines */}
+        {[-112, -56, 0, 56, 112].map((axis) => {
           const p = center + axis * scale;
           return (
-            <g key={axis} stroke="rgba(247,243,233,0.16)" strokeWidth="3">
-              <line x1={p} y1={4} x2={p} y2={size - 4} />
-              <line x1={4} y1={p} x2={size - 4} y2={p} />
+            <g key={axis} stroke="rgba(247,243,233,0.16)" strokeWidth="2">
+              <line x1={6} y1={p} x2={size - 6} y2={p} />
+              <line x1={p} y1={6} x2={p} y2={size - 6} />
             </g>
           );
         })}

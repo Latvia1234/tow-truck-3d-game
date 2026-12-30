@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import type { GpsTarget, RoutePoint } from '../types/game';
 
-const ARROW_POOL_SIZE = 24;
-const ARROW_SPACING = 6.2;
+const ARROW_POOL_SIZE = 32;
+const ARROW_SPACING = 6.8;
 
 export interface GpsRouteGuideRig {
   group: THREE.Group;
@@ -28,8 +28,8 @@ function createChevronGeometry(): THREE.ShapeGeometry {
 
 /**
  * Pooled 3D world GPS navigation overlay:
- * - 24 pre-allocated glowing chevron arrows flowing sequentially along the street route
- * - Tall translucent destination light beacon pillar + ground ring visible above rooftops
+ * - 32 pre-allocated glowing chevron arrows flowing sequentially along the street route
+ * - Tall translucent destination light beacon pillar + ground ring visible above skyscrapers
  * Zero per-frame heap allocations for locked 60 FPS on iPad Pro.
  */
 export function createGpsRouteGuide(): GpsRouteGuideRig {
@@ -66,8 +66,8 @@ export function createGpsRouteGuide(): GpsRouteGuideRig {
     depthWrite: false,
     side: THREE.DoubleSide,
   });
-  const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 1.35, 24, 18, 1, true), pillarMat);
-  pillar.position.y = 12.2;
+  const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 1.45, 38, 18, 1, true), pillarMat);
+  pillar.position.y = 19.2;
   beaconGroup.add(pillar);
 
   const coreMat = new THREE.MeshBasicMaterial({

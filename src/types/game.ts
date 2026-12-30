@@ -48,13 +48,25 @@ export type ContextualActionType =
   | 'deposit_car'
   | 'release_car'
   | 'tag_violation'
-  | 'service_window';
+  | 'service_window'
+  | 'cash_box';
 
 export interface ContextualAction {
   type: ContextualActionType;
   label: string;
   sublabel?: string;
   targetId?: string;
+}
+
+export interface PendingCashBoxPayout {
+  encounterId: string;
+  npcName: string;
+  claimedRecordIds: string[];
+  baseFee: number;
+  bonusDelta: number;
+  totalCash: number;
+  reputationDelta: number;
+  summary: string;
 }
 
 export interface MinimapBlip {

@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Building2,
   CheckCircle2,
+  DollarSign,
   DoorOpen,
   Footprints,
   Navigation,
@@ -57,7 +58,7 @@ export function GameplayHud({
   const incoming = !phoneOpen ? hud.incomingCall : null;
 
   const actionStyle =
-    action.type === 'deposit_car'
+    action.type === 'deposit_car' || action.type === 'cash_box'
       ? 'bg-meadow-green text-harbor-950 border-parchment/60 shadow-[0_0_24px_rgba(72,168,104,0.65)] animate-pulse'
       : action.type === 'hook_car'
         ? 'bg-amber-tow text-harbor-950 border-parchment/50 shadow-[0_0_20px_rgba(242,159,5,0.55)]'
@@ -66,13 +67,15 @@ export function GameplayHud({
           : 'bg-harbor-900/88 text-parchment border-parchment/25 shadow-lg';
 
   const ActionIcon =
-    action.type === 'deposit_car'
-      ? CheckCircle2
-      : action.type === 'hook_car'
-        ? Anchor
-        : action.type === 'service_window'
-          ? Building2
-          : Unlink;
+    action.type === 'cash_box'
+      ? DollarSign
+      : action.type === 'deposit_car'
+        ? CheckCircle2
+        : action.type === 'hook_car'
+          ? Anchor
+          : action.type === 'service_window'
+            ? Building2
+            : Unlink;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 select-none">

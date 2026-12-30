@@ -377,6 +377,21 @@ class GameSoundEngine {
     this.playTone(880, 0.24, 0.28, 0.1, 'sine');
   }
 
+  /** Heavy rubber/steel bumper thud on solid world impacts */
+  public playCollisionThud(intensity = 0.7): void {
+    const v = Math.max(0.18, Math.min(1.0, intensity));
+    this.playNoiseBurst(0.0, 0.14, 0.14 * v, 340, 'lowpass');
+    this.playTone(118, 0.0, 0.16, 0.16 * v, 'triangle', 42);
+  }
+
+  /** Brief dual-tone car horn when AI traffic is blocked by the player */
+  public playTrafficHorn(): void {
+    this.playTone(392.0, 0.0, 0.16, 0.05, 'sawtooth');
+    this.playTone(493.88, 0.0, 0.16, 0.045, 'sawtooth');
+    this.playTone(392.0, 0.22, 0.2, 0.045, 'sawtooth');
+    this.playTone(493.88, 0.22, 0.2, 0.04, 'sawtooth');
+  }
+
   public dispose(): void {
     this.silenceContinuous();
     try {

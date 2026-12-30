@@ -14,6 +14,7 @@ import {
   type GraphicsSettings,
   type ImpoundDepositPayload,
   type ImpoundRecord,
+  type PendingCashBoxPayout,
   type PerformanceMetrics,
   type ServiceEncounter,
   type UpgradeKey,
@@ -47,22 +48,22 @@ const INITIAL_HUD: GameplayHudState = {
   towedCarViolation: null,
   inDropOffZone: false,
   distanceToDropOff: 0,
-  activeViolatorsCount: 6,
+  activeViolatorsCount: 2,
   impoundedBayCount: 0,
   maxImpoundBays: 6,
   pendingClaimsCount: 0,
   action: { type: 'none', label: '' },
-  objectiveText: 'Open Phone GPS or patrol Suncrest for violators',
+  objectiveText: 'Patrol city or check Phone GPS for witness reports',
   objectiveDistance: null,
   objectiveBearingRad: null,
-  playerX: 3.2,
-  playerZ: -11.5,
+  playerX: 3.5,
+  playerZ: -12.5,
   playerHeading: 0,
-  truckX: 3.2,
-  truckZ: -11.5,
+  truckX: 3.5,
+  truckZ: -12.5,
   cameraYaw: 0,
-  dropOffX: 17.5,
-  dropOffZ: -15.0,
+  dropOffX: 19.5,
+  dropOffZ: -19.0,
   blips: [],
   violators: [],
   dispatchCalls: [],
@@ -89,14 +90,17 @@ export function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [popups, setPopups] = useState<FloatingPopupItem[]>([]);
 
-  // Phase 4: Deposited impound records & waiting Service Window citizen queue
+  // Deposited impound records, waiting citizen queue & pending physical Cash Box payout
   const [impoundRecords, setImpoundRecords] = useState<ImpoundRecord[]>([]);
   const [encounterQueue, setEncounterQueue] = useState<ServiceEncounter[]>([]);
+  const [pendingCashBox, setPendingCashBox] = useState<PendingCashBoxPayout | null>(null);
   const depositCountRef = useRef(0);
   const popupSeqRef = useRef(1);
 
   const profileRef = useRef<UserProfile>(profile);
   profileRef.current = profile;
+  const pendingCashBoxRef = useRef<PendingCashBoxPayout | null>(pendingCashBox);
+  pendingCashBoxRef.current = pendingCashBox;
 
   const worldRef = useRef<GameWorldHandle | null>(null);
   const saveTimerRef = useRef<number | null>(null);
@@ -175,6 +179,7 @@ export function App() {
         setServiceWindowOpen(false);
         setImpoundRecords([]);
         setEncounterQueue([]);
+        setPendingCashBox(null);
         setSyncState('synced');
         setSyncError(null);
         soundEngine.silenceContinuous();
@@ -305,39 +310,69 @@ export function App() {
     [persistProfile, showToast, spawnPopup],
   );
 
-  // 5. Service Window Encounter Resolution: reward cash/rep, popup, vacate bays, save to Firestore
+  // 5. Service Window Encounter Resolution: place payment into physical 3D Cash Box on counter!
   const handleResolveEncounter = useCallback(
     (outcome: EncounterOutcome) => {
-      const cur = profileRef.current;
-      const nextProfile: UserProfile = {
-        ...cur,
-        cash: Math.max(0, cur.cash + outcome.cashEarned),
-        reputation: Math.max(0, cur.reputation + outcome.reputationDelta),
+      const bonusDelta = outcome.cashEarned - outcome.baseFee;
+      const nextCashBox: PendingCashBoxPayout = {
+        encounterId: outcome.encounterId,
+        npcName: outcome.npcName,
+        claimedRecordIds: outcome.claimedRecordIds,
+        baseFee: outcome.baseFee,
+        bonusDelta,
+        totalCash: outcome.cashEarned,
+        reputationDelta: outcome.reputationDelta,
+        summary: outcome.summary,
       };
-      persistProfile(nextProfile);
-
-      const repTag = `${outcome.reputationDelta >= 0 ? '+' : ''}${outcome.reputationDelta} Rep`;
-      spawnPopup(`+$${outcome.cashEarned}`, 'cash', repTag);
-
-      if (outcome.claimedRecordIds.length > 0) {
-        setImpoundRecords((prev) => {
-          const claimedSet = new Set(outcome.claimedRecordIds);
-          const baysToClear = prev
-            .filter((r) => claimedSet.has(r.id))
-            .map((r) => r.bayIndex);
-          if (baysToClear.length > 0) {
-            worldRef.current?.releaseImpoundBays(baysToClear);
-          }
-          return prev.filter((r) => !claimedSet.has(r.id));
-        });
-      }
-
+      setPendingCashBox(nextCashBox);
       setEncounterQueue((prev) => prev.filter((enc) => enc.id !== outcome.encounterId));
-
-      showToast(`Claim settled: +$${outcome.cashEarned} · ${repTag}`);
+      setServiceWindowOpen(false);
+      showToast(
+        `${outcome.npcName} paid $${outcome.cashEarned} — tap the glowing Cash Box on the counter to collect!`,
+      );
     },
-    [persistProfile, showToast, spawnPopup],
+    [showToast],
   );
+
+  // 5b. Physical 3D Cash Box Collection: slide cash drawer open, credit cash/rep, vacate bays & save to Firestore
+  const handleCollectCashBox = useCallback(() => {
+    const payout = pendingCashBoxRef.current;
+    if (!payout) return;
+    setPendingCashBox(null);
+    worldRef.current?.triggerCashBoxOpened();
+
+    const cur = profileRef.current;
+    const nextProfile: UserProfile = {
+      ...cur,
+      cash: Math.max(0, cur.cash + payout.totalCash),
+      reputation: Math.max(0, cur.reputation + payout.reputationDelta),
+    };
+    persistProfile(nextProfile);
+
+    const bonusText =
+      payout.bonusDelta > 0
+        ? `Base $${payout.baseFee} + $${payout.bonusDelta} bonus`
+        : payout.bonusDelta < 0
+          ? `Base $${payout.baseFee} - $${Math.abs(payout.bonusDelta)} adj.`
+          : `Base fee $${payout.baseFee}`;
+    const repTag = `${payout.reputationDelta >= 0 ? '+' : ''}${payout.reputationDelta} Rep`;
+    spawnPopup(`+$${payout.totalCash}`, 'cash', `${bonusText} · ${repTag}`);
+
+    if (payout.claimedRecordIds.length > 0) {
+      setImpoundRecords((prev) => {
+        const claimedSet = new Set(payout.claimedRecordIds);
+        const baysToClear = prev
+          .filter((r) => claimedSet.has(r.id))
+          .map((r) => r.bayIndex);
+        if (baysToClear.length > 0) {
+          worldRef.current?.releaseImpoundBays(baysToClear);
+        }
+        return prev.filter((r) => !claimedSet.has(r.id));
+      });
+    }
+
+    showToast(`Cash Box collected: +$${payout.totalCash} (${bonusText}) · ${repTag}`);
+  }, [persistProfile, showToast, spawnPopup]);
 
   const handleSummonSurpriseClaim = useCallback(() => {
     soundEngine.playNpcBell();
@@ -373,7 +408,7 @@ export function App() {
 
   return (
     <div className="relative h-full w-full overflow-hidden">
-      {/* Unified Live Stylized 3D Open City World */}
+      {/* Unified Live AAA 3D Open City World */}
       <CityBackdrop
         ref={worldRef}
         graphicsSettings={profile.graphicsSettings}
@@ -383,6 +418,7 @@ export function App() {
         winchLevel={profile.winchLevel}
         payoutLevel={profile.payoutLevel}
         pendingClaimsCount={encounterQueue.length}
+        pendingCashBoxAmount={pendingCashBox?.totalCash ?? 0}
         onMetrics={setMetrics}
         onHudUpdate={setHud}
         onImpoundDeposit={handleImpoundDeposit}
@@ -391,6 +427,7 @@ export function App() {
           setPhoneOpen(false);
           setServiceWindowOpen(true);
         }}
+        onCollectCashBox={handleCollectCashBox}
         onTogglePhone={handleTogglePhone}
         onToast={showToast}
       />

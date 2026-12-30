@@ -1,6 +1,7 @@
+import { CITY_ROAD_AXES } from '../scene/openCityBuilder';
 import type { RoutePoint } from '../types/game';
 
-const ROAD_AXES = [-46, 0, 46];
+const ROAD_AXES = CITY_ROAD_AXES; // [-112, -56, 0, 56, 112]
 
 interface GraphNode {
   id: number;
@@ -8,7 +9,7 @@ interface GraphNode {
   z: number;
 }
 
-// 9 canonical road intersections of the 3x3 Suncrest street grid
+// 25 canonical road intersections of the expanded 5x5 city avenue grid
 const INTERSECTIONS: GraphNode[] = [];
 let nextId = 0;
 for (const x of ROAD_AXES) {
@@ -18,7 +19,7 @@ for (const x of ROAD_AXES) {
 }
 
 function nearestAxis(val: number): number {
-  let best = ROAD_AXES[0];
+  let best: number = ROAD_AXES[0];
   let bestDist = Math.abs(val - best);
   for (let i = 1; i < ROAD_AXES.length; i++) {
     const d = Math.abs(val - ROAD_AXES[i]);
@@ -30,10 +31,12 @@ function nearestAxis(val: number): number {
   return best;
 }
 
-/** Projects any world position cleanly onto the closest point on the 3x3 road network. */
+/** Projects any world position cleanly onto the closest point on the 5x5 road network. */
 function projectOntoRoad(x: number, z: number): RoutePoint {
-  const clampedX = Math.max(-46, Math.min(46, x));
-  const clampedZ = Math.max(-46, Math.min(46, z));
+  const minAx = ROAD_AXES[0];
+  const maxAx = ROAD_AXES[ROAD_AXES.length - 1];
+  const clampedX = Math.max(minAx, Math.min(maxAx, x));
+  const clampedZ = Math.max(minAx, Math.min(maxAx, z));
   const ax = nearestAxis(clampedX);
   const az = nearestAxis(clampedZ);
 
@@ -53,9 +56,9 @@ function sameAxis(a: RoutePoint, b: RoutePoint): boolean {
 }
 
 /**
- * Computes a clean street-following GPS polyline along Suncrest's 3x3 avenues
+ * Computes a clean street-following GPS polyline along the expanded 5x5 city avenues
  * from `(startX, startZ)` to `(goalX, goalZ)`. Uses exact Dijkstra over the
- * 9-intersection + projected start/goal graph (< 0.02 ms per query).
+ * 25-intersection + projected start/goal graph (< 0.04 ms per query).
  */
 export function computeCityRoute(
   startX: number,
@@ -65,15 +68,15 @@ export function computeCityRoute(
   isImpoundDestination = false,
 ): RoutePoint[] {
   const directDist = Math.hypot(goalX - startX, goalZ - startZ);
-  if (directDist < 12) {
+  if (directDist < 14) {
     return [
       { x: startX, z: startZ },
       { x: goalX, z: goalZ },
     ];
   }
 
-  // If routing into the Car Dump Drop-Off Bay, guide cleanly through the South Gantry Entrance (17.5, 0)
-  const routeGoalX = isImpoundDestination ? 17.5 : goalX;
+  // If routing into the Car Dump Drop-Off Bay, guide cleanly through South Gantry Entrance (19.5, 0)
+  const routeGoalX = isImpoundDestination ? 19.5 : goalX;
   const routeGoalZ = isImpoundDestination ? 0 : goalZ;
 
   const startRoad = projectOntoRoad(startX, startZ);
@@ -82,17 +85,16 @@ export function computeCityRoute(
   if (sameAxis(startRoad, goalRoad)) {
     const pts: RoutePoint[] = [{ x: startX, z: startZ }, startRoad, goalRoad];
     if (isImpoundDestination) {
-      pts.push({ x: 17.5, z: -7.5 }, { x: goalX, z: goalZ });
+      pts.push({ x: 19.5, z: -8.0 }, { x: goalX, z: goalZ });
     } else {
       pts.push({ x: goalX, z: goalZ });
     }
     return compactRoute(pts);
   }
 
-  // Build small 11-node adjacency graph (9 intersections + startRoad + goalRoad)
   const nodes: RoutePoint[] = [...INTERSECTIONS, startRoad, goalRoad];
-  const startIdx = 9;
-  const goalIdx = 10;
+  const startIdx = INTERSECTIONS.length;
+  const goalIdx = INTERSECTIONS.length + 1;
   const count = nodes.length;
 
   const dist = new Float64Array(count).fill(Infinity);
@@ -133,7 +135,7 @@ export function computeCityRoute(
 
   const full: RoutePoint[] = [{ x: startX, z: startZ }, ...path];
   if (isImpoundDestination) {
-    full.push({ x: 17.5, z: -7.5 }, { x: goalX, z: goalZ });
+    full.push({ x: 19.5, z: -8.0 }, { x: goalX, z: goalZ });
   } else {
     full.push({ x: goalX, z: goalZ });
   }
@@ -144,7 +146,7 @@ function compactRoute(points: RoutePoint[]): RoutePoint[] {
   const out: RoutePoint[] = [];
   for (const p of points) {
     const last = out[out.length - 1];
-    if (!last || Math.hypot(p.x - last.x, p.z - last.z) > 1.2) {
+    if (!last || Math.hypot(p.x - last.x, p.z - last.z) > 1.4) {
       out.push(p);
     }
   }

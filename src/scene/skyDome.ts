@@ -3,24 +3,28 @@ import * as THREE from 'three';
 export interface StylizedSkyRig {
   mesh: THREE.Mesh;
   sunDirection: THREE.Vector3;
+  horizonColor: THREE.Color;
   update: (elapsed: number) => void;
   createEnvironmentMap: (renderer: THREE.WebGLRenderer) => THREE.WebGLRenderTarget;
 }
 
 /**
- * Vibrant stylized-realistic Zelda-inspired sky dome with golden horizon haze,
- * glowing sun disc, and drifting painterly clouds.
+ * Rich golden-hour sunlit sky dome + HDR-style PMREM environment generator.
+ * Includes sunlit drifting cloud layers, crisp sun specular disc, and an
+ * environment reflection ring with city skyline highlights so glossy clearcoat
+ * car paint, chrome rims, glass skyscrapers, and damp asphalt reflect vividly.
  */
 export function createStylizedSkyDome(): StylizedSkyRig {
-  const sunDirection = new THREE.Vector3(0.58, 0.56, 0.59).normalize();
+  const sunDirection = new THREE.Vector3(0.56, 0.52, 0.64).normalize();
+  const horizonColor = new THREE.Color('#dfe8ef');
 
   const uniforms = {
     uSunDirection: { value: sunDirection.clone() },
-    uZenithColor: { value: new THREE.Color('#2276c9') },
-    uMidSkyColor: { value: new THREE.Color('#5fb8ec') },
-    uHorizonColor: { value: new THREE.Color('#ffe4b8') },
-    uGroundColor: { value: new THREE.Color('#8ec3b0') },
-    uSunColor: { value: new THREE.Color('#fff5d4') },
+    uZenithColor: { value: new THREE.Color('#1c6ec4') },
+    uMidSkyColor: { value: new THREE.Color('#5cb4ea') },
+    uHorizonColor: { value: new THREE.Color('#f7e4c8') },
+    uGroundColor: { value: new THREE.Color('#7ca39a') },
+    uSunColor: { value: new THREE.Color('#fff5d6') },
     uTime: { value: 0 },
   };
 
@@ -28,6 +32,7 @@ export function createStylizedSkyDome(): StylizedSkyRig {
     uniforms,
     side: THREE.BackSide,
     depthWrite: false,
+    fog: false,
     vertexShader: `
       varying vec3 vWorldDir;
       void main() {
@@ -67,7 +72,7 @@ export function createStylizedSkyDome(): StylizedSkyRig {
         float amp = 0.52;
         for (int i = 0; i < 4; i++) {
           value += amp * noise(p);
-          p *= 2.05;
+          p *= 2.04;
           amp *= 0.5;
         }
         return value;
@@ -77,27 +82,27 @@ export function createStylizedSkyDome(): StylizedSkyRig {
         vec3 dir = normalize(vWorldDir);
         float h = dir.y;
 
-        // Multi-band Zelda-inspired daytime sky gradient
-        vec3 col = mix(uHorizonColor, uMidSkyColor, smoothstep(-0.02, 0.30, h));
-        col = mix(col, uZenithColor, smoothstep(0.22, 0.85, h));
-        col = mix(uGroundColor, col, smoothstep(-0.18, 0.02, h));
+        // Atmospheric sky gradient with warm sunlit horizon scatter
+        vec3 col = mix(uHorizonColor, uMidSkyColor, smoothstep(-0.02, 0.28, h));
+        col = mix(col, uZenithColor, smoothstep(0.20, 0.84, h));
+        col = mix(uGroundColor, col, smoothstep(-0.20, 0.02, h));
 
-        // Sun glow & crisp stylized solar disc
+        // Sun halo & intense HDR solar specular disc
         float sunDot = max(dot(dir, normalize(uSunDirection)), 0.0);
-        float sunHalo = pow(sunDot, 10.0) * 0.42 + pow(sunDot, 96.0) * 0.55;
-        float sunDisc = smoothstep(0.9965, 0.9985, sunDot);
+        float sunHalo = pow(sunDot, 8.0) * 0.45 + pow(sunDot, 88.0) * 0.72;
+        float sunDisc = smoothstep(0.9965, 0.9986, sunDot);
         col += uSunColor * sunHalo;
-        col = mix(col, vec3(1.0, 0.99, 0.92) * 1.4, sunDisc);
+        col = mix(col, vec3(1.0, 0.98, 0.92) * 2.4, sunDisc);
 
-        // Stylized soft painterly cloud layer
-        if (h > 0.03) {
-          vec2 cloudUv = dir.xz / (h + 0.22) * 1.35 + vec2(uTime * 0.012, uTime * 0.004);
+        // Soft drifting sunlit cloud deck
+        if (h > 0.02) {
+          vec2 cloudUv = dir.xz / (h + 0.24) * 1.45 + vec2(uTime * 0.01, uTime * 0.004);
           float c = fbm(cloudUv);
-          float cloudMask = smoothstep(0.50, 0.72, c) * smoothstep(0.03, 0.20, h) * (1.0 - smoothstep(0.75, 0.98, h));
-          vec3 cloudShadow = vec3(0.76, 0.86, 0.95);
-          vec3 cloudLit = vec3(1.0, 0.98, 0.93);
-          vec3 cloudCol = mix(cloudShadow, cloudLit, clamp(0.45 + sunDot * 0.65, 0.0, 1.0));
-          col = mix(col, cloudCol, cloudMask * 0.78);
+          float cloudMask = smoothstep(0.49, 0.73, c) * smoothstep(0.02, 0.18, h) * (1.0 - smoothstep(0.74, 0.98, h));
+          vec3 cloudShadow = vec3(0.72, 0.83, 0.94);
+          vec3 cloudLit = vec3(1.04, 1.0, 0.95);
+          vec3 cloudCol = mix(cloudShadow, cloudLit, clamp(0.42 + sunDot * 0.68, 0.0, 1.0));
+          col = mix(col, cloudCol, cloudMask * 0.82);
         }
 
         gl_FragColor = vec4(col, 1.0);
@@ -105,7 +110,8 @@ export function createStylizedSkyDome(): StylizedSkyRig {
     `,
   });
 
-  const geometry = new THREE.SphereGeometry(220, 32, 20);
+  // 460m dome comfortably inside camera far=900
+  const geometry = new THREE.SphereGeometry(460, 32, 20);
   const mesh = new THREE.Mesh(geometry, skyMaterial);
   mesh.frustumCulled = false;
 
@@ -114,25 +120,54 @@ export function createStylizedSkyDome(): StylizedSkyRig {
     pmrem.compileEquirectangularShader();
 
     const envScene = new THREE.Scene();
-    const envSkyGeo = new THREE.SphereGeometry(20, 24, 16);
+
+    // 1. Sky shell with strong solar highlight
+    const envSkyGeo = new THREE.SphereGeometry(28, 32, 20);
     const envSkyMat = skyMaterial.clone();
     const envSky = new THREE.Mesh(envSkyGeo, envSkyMat);
     envScene.add(envSky);
 
-    // Warm sunlit bounce panel so vehicle chrome/glass catches golden reflections
-    const bounceGeo = new THREE.PlaneGeometry(40, 40);
-    const bounceMat = new THREE.MeshBasicMaterial({ color: 0xe6d4b5 });
+    // 2. HDR bright sun panel & warm city-horizon reflection strips so car paint & glass gleam!
+    const disposables: Array<THREE.BufferGeometry | THREE.Material> = [envSkyGeo, envSkyMat];
+
+    const sunCardGeo = new THREE.PlaneGeometry(7, 7);
+    const sunCardMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.6, 3.2, 2.5) });
+    const sunCard = new THREE.Mesh(sunCardGeo, sunCardMat);
+    sunCard.position.copy(sunDirection).multiplyScalar(18);
+    sunCard.lookAt(0, 0, 0);
+    envScene.add(sunCard);
+    disposables.push(sunCardGeo, sunCardMat);
+
+    // Stylized city reflection ring around the horizon (alternating bright glass & warm neon accents)
+    const blockGeo = new THREE.BoxGeometry(2.6, 4.2, 1.2);
+    const glassReflectMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 1.65, 1.95) });
+    const warmReflectMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.1, 1.45, 0.72) });
+    const tealReflectMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.55, 1.6, 1.75) });
+    disposables.push(blockGeo, glassReflectMat, warmReflectMat, tealReflectMat);
+
+    for (let i = 0; i < 20; i++) {
+      const a = (i / 20) * Math.PI * 2;
+      const mat = i % 5 === 0 ? warmReflectMat : i % 7 === 0 ? tealReflectMat : glassReflectMat;
+      const panel = new THREE.Mesh(blockGeo, mat);
+      const hScale = 0.65 + ((i * 37) % 10) * 0.14;
+      panel.scale.set(1, hScale, 1);
+      panel.position.set(Math.cos(a) * 19, -0.8 + hScale * 1.1, Math.sin(a) * 19);
+      panel.lookAt(0, 0, 0);
+      envScene.add(panel);
+    }
+
+    // Ground asphalt + warm bounce floor
+    const bounceGeo = new THREE.PlaneGeometry(56, 56);
+    const bounceMat = new THREE.MeshBasicMaterial({ color: 0x525d68 });
     const bounce = new THREE.Mesh(bounceGeo, bounceMat);
     bounce.rotation.x = -Math.PI / 2;
-    bounce.position.y = -6;
+    bounce.position.y = -6.5;
     envScene.add(bounce);
+    disposables.push(bounceGeo, bounceMat);
 
-    const renderTarget = pmrem.fromScene(envScene, 0.035);
+    const renderTarget = pmrem.fromScene(envScene, 0.032);
 
-    envSkyGeo.dispose();
-    envSkyMat.dispose();
-    bounceGeo.dispose();
-    bounceMat.dispose();
+    for (const item of disposables) item.dispose();
     pmrem.dispose();
 
     return renderTarget;
@@ -141,6 +176,7 @@ export function createStylizedSkyDome(): StylizedSkyRig {
   return {
     mesh,
     sunDirection,
+    horizonColor,
     update: (elapsed: number) => {
       uniforms.uTime.value = elapsed;
     },

@@ -50,16 +50,23 @@ export function createCitizenDispatchCall(params: {
   x: number;
   z: number;
   rewardCash: number;
+  witnessName?: string;
 }): DispatchCall {
   const persona = CITIZEN_CALLERS[(callSequence - 1) % CITIZEN_CALLERS.length];
+  const callerName = params.witnessName ?? persona.name;
+  const callerInitials = callerName
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? '')
+    .join('');
   const templates = COMPLAINT_TEMPLATES[params.reason];
   const message = templates[(callSequence - 1) % templates.length];
 
   const call: DispatchCall = {
     id: `call-${callSequence++}`,
     violatorId: params.violatorId,
-    callerName: persona.name,
-    callerInitials: persona.initials,
+    callerName,
+    callerInitials: callerInitials || persona.initials,
     callerColor: persona.color,
     message,
     streetDesc: params.streetDesc,
