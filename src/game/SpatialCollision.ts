@@ -12,6 +12,8 @@ export interface BoxCollider {
   maxX: number;
   minZ: number;
   maxZ: number;
+  tag?: string;
+  enabled: boolean;
 }
 
 export interface CircleCollider {
@@ -51,13 +53,20 @@ export class SpatialCollisionWorld {
     return ((cx + 512) << 11) ^ (cz + 512);
   }
 
-  public addBox(cx: number, cz: number, width: number, depth: number, pad = 0.08): void {
+  public addBox(
+    cx: number,
+    cz: number,
+    width: number,
+    depth: number,
+    pad = 0.08,
+    tag?: string,
+  ): void {
     const minX = cx - width * 0.5 - pad;
     const maxX = cx + width * 0.5 + pad;
     const minZ = cz - depth * 0.5 - pad;
     const maxZ = cz + depth * 0.5 + pad;
     const idx = this.boxes.length;
-    this.boxes.push({ minX, maxX, minZ, maxZ });
+    this.boxes.push({ minX, maxX, minZ, maxZ, tag, enabled: true });
 
     if (idx >= this.boxStamp.length) {
       this.boxStamp = new Uint32Array(this.boxStamp.length * 2);
@@ -76,6 +85,14 @@ export class SpatialCollisionWorld {
           this.boxGrid.set(key, bucket);
         }
         bucket.push(idx);
+      }
+    }
+  }
+
+  public setBoxEnabled(tag: string, enabled: boolean): void {
+    for (let i = 0; i < this.boxes.length; i++) {
+      if (this.boxes[i].tag === tag) {
+        this.boxes[i].enabled = enabled;
       }
     }
   }
@@ -152,6 +169,7 @@ export class SpatialCollisionWorld {
             this.boxStamp[bi] = s;
 
             const b = this.boxes[bi];
+            if (!b.enabled) continue;
             const closestX = Math.max(b.minX, Math.min(nx, b.maxX));
             const closestZ = Math.max(b.minZ, Math.min(nz, b.maxZ));
             const dx = nx - closestX;

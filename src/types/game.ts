@@ -49,13 +49,19 @@ export type ContextualActionType =
   | 'release_car'
   | 'tag_violation'
   | 'service_window'
-  | 'cash_box';
+  | 'cash_box'
+  | 'staff_door';
 
 export interface ContextualAction {
   type: ContextualActionType;
   label: string;
   sublabel?: string;
   targetId?: string;
+}
+
+export interface KeyTurnSession {
+  mode: 'unlock' | 'lock';
+  fromStaffSide: boolean;
 }
 
 export interface PendingCashBoxPayout {

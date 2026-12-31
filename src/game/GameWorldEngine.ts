@@ -3,15 +3,16 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import type {
   ContextualAction,
   DispatchCall,
   GameplayHudState,
   GpsTarget,
+  GraphicsPreset,
   GraphicsSettings,
   ImpoundDepositPayload,
   ImpoundRecord,
+  KeyTurnSession,
   MinimapBlip,
   PerformanceMetrics,
   PlayerMode,
@@ -20,10 +21,15 @@ import type {
   ViolationReason,
   ViolatorMapItem,
 } from '../types/game';
+import { setMaxTextureAnisotropy } from '../scene/texturesAndMaterials';
 import { createStylizedSkyDome, type StylizedSkyRig } from '../scene/skyDome';
 import {
   buildOpenCityNeighborhood,
   CITY_ROAD_AXES,
+  IMPOUND_LOT_Y,
+  OFFICE_FLOOR_Y,
+  ROAD_ASPHALT_Y,
+  SIDEWALK_TOP_Y,
   type OpenCityWorldRig,
   type ViolationSpawnSlot,
 } from '../scene/openCityBuilder';
@@ -50,7 +56,7 @@ import { computeCityRoute } from './cityRouter';
 import { createCitizenDispatchCall } from './dispatchCalls';
 import { soundEngine } from './soundEffects';
 
-/** Upgraded shadow map resolutions: Low 1024, Medium 2048, High 2048, Ultra 4096 */
+/** Shadow map resolution by quality preset (Low 1024, Medium 2048, High 2048, Ultra 4096). */
 const SHADOW_MAP_SIZES: Record<ShadowQuality, number> = {
   off: 0,
   low: 1024,
@@ -59,50 +65,23 @@ const SHADOW_MAP_SIZES: Record<ShadowQuality, number> = {
   ultra: 4096,
 };
 
-/** Realistic rare violator spawning: start with 2, strict cap 3, respawn every 5–10 minutes */
-const INITIAL_VIOLATORS = 2;
-const MAX_ACTIVE_VIOLATORS = 3;
+/** Dynamic DPR caps by preset so iPad Pro M4 hits 1080p+ @ 60 FPS and phones scale cleanly. */
+const PRESET_MAX_DPR: Record<GraphicsPreset, number> = {
+  low: 1.0,
+  medium: 1.25,
+  high: 1.6,
+  ultra: 2.0,
+};
+
+/** Strict 1-call-at-a-time & rare realistic 5–10 minute respawn pacing */
+const MAX_ACTIVE_VIOLATORS = 1;
+const MAX_QUEUED_CALLS = 1;
 const VIOLATOR_SPAWN_MIN_SEC = 300;
 const VIOLATOR_SPAWN_MAX_SEC = 600;
-const MAX_QUEUED_CALLS = 3;
 
-const TRUCK_RADIUS = 1.62;
-const DRIVER_RADIUS = 0.44;
+const TRUCK_RADIUS = 1.6;
+const DRIVER_RADIUS = 0.35;
 const CAR_COLLIDER_RADIUS = 1.38;
-
-const VignetteGradeShader = {
-  uniforms: {
-    tDiffuse: { value: null },
-    uVignetteOffset: { value: 1.04 },
-    uVignetteDarkness: { value: 0.3 },
-    uSaturation: { value: 1.08 },
-  },
-  vertexShader: `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }
-  `,
-  fragmentShader: `
-    uniform sampler2D tDiffuse;
-    uniform float uVignetteOffset;
-    uniform float uVignetteDarkness;
-    uniform float uSaturation;
-    varying vec2 vUv;
-
-    void main() {
-      vec4 texel = texture2D(tDiffuse, vUv);
-      vec3 col = texel.rgb;
-      float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col = mix(vec3(luma), col, uSaturation);
-      vec2 centered = (vUv - 0.5) * uVignetteOffset;
-      float vig = smoothstep(0.96, 0.28, dot(centered, centered));
-      col *= mix(1.0 - uVignetteDarkness, 1.0, vig);
-      gl_FragColor = vec4(col, texel.a);
-    }
-  `,
-};
 
 interface ActiveViolator {
   slotId: string;
@@ -123,6 +102,7 @@ export interface GameWorldCallbacks {
   onImpoundDeposit?: (payload: ImpoundDepositPayload) => void;
   onOpenServiceWindow?: () => void;
   onCollectCashBox?: () => void;
+  onStartKeyTurn?: (session: KeyTurnSession) => void;
   onTogglePhone?: () => void;
   onToast?: (message: string) => void;
 }
@@ -134,15 +114,6 @@ function normalizeAngle(angle: number): number {
   return a;
 }
 
-/**
- * AAA Overhaul Three.js Engine:
- * - Zero-z-fighting Y-layered rendering, camera near=0.5 / far=900, texel-snapped PCF soft shadows
- * - HDR PMREM sky/city reflections on curved clearcoat PBR cars & glass skyscrapers
- * - 3x+ expanded 4-district city with solid spatial-hash collisions
- * - 14 right-hand AI traffic cars & 20 detailed-face pedestrians with witness-based dispatch calls
- * - Grounded 4-step manual towing state machine with animated braided steel cable & articulated trailer physics
- * - Walkable decorated Impound Office with live yard staff, arriving customers & physical Cash Box
- */
 export class GameWorldEngine {
   private readonly container: HTMLElement;
   private readonly tracker = new ResourceTracker();
@@ -150,7 +121,7 @@ export class GameWorldEngine {
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly sunLight: THREE.DirectionalLight;
-  private readonly shadowHalf = 54;
+  private readonly shadowHalf = 58;
   private readonly lightRight = new THREE.Vector3();
   private readonly lightUp = new THREE.Vector3();
   private readonly lightForward = new THREE.Vector3();
@@ -167,7 +138,6 @@ export class GameWorldEngine {
   private readonly input: InputManager;
   private readonly resizeObserver: ResizeObserver;
 
-  // Dynamic braided steel tow cable + forged J-hook linking boom tip -> hooked car bumper
   private readonly dynamicCableMesh: THREE.Mesh;
   private readonly dynamicHookMesh: THREE.Mesh;
 
@@ -176,9 +146,10 @@ export class GameWorldEngine {
   private disposed = false;
   private rafId = 0;
 
-  // Game mode & progression multipliers
+  // Game mode, close-up cameras & progression levels
   private playing = false;
   private serviceWindowFocus = false;
+  private keyTurnSession: KeyTurnSession | null = null;
   private playerMode: PlayerMode = 'driving';
   private payoutLevel = 1;
   private truckLevel = 1;
@@ -187,9 +158,9 @@ export class GameWorldEngine {
   private pendingCashBoxAmount = 0;
   private impoundRecordSeq = 1;
 
-  // Tow truck physics state (spawned cleanly on Main Ave right outside Impound Yard!)
+  // Tow truck physics state (parked cleanly in northbound lane outside Impound Yard!)
   private truckX = 3.5;
-  private truckZ = -12.5;
+  private truckZ = -13.5;
   private truckYaw = 0;
   private truckSpeed = 0;
   private truckSteerAngle = 0;
@@ -203,24 +174,25 @@ export class GameWorldEngine {
 
   // On-foot driver physics state
   private driverX = 0.8;
-  private driverZ = -12.5;
+  private driverZ = -13.5;
   private driverYaw = 0;
   private driverWalkPhase = 0;
   private lastFootstepStep = 0;
 
-  // 4-step manual towing animation state machine
+  // 4-step manual towing state machine
   private hookingTarget: ActiveViolator | null = null;
-  private hookingProgress = 0; // 0..1 over ~1.15s
+  private hookingProgress = 0;
   private unhookingProgress = 0;
   private isUnhookingForDeposit = false;
 
-  // Violators, impound bays, rare spawn timer & witness dispatch calls
+  // Strict 1-active-violator / 1-active-call state
   private readonly activeViolators: ActiveViolator[] = [];
   private readonly impoundedBayCars: Array<{ car: StylizedCarRig; tracker: ResourceTracker } | null> = [];
-  private nextBayIndex = 0;
+  private nextBayIndex = 4; // Bays 0..3 pre-occupied with realistic impounded cars!
   private towedViolator: ActiveViolator | null = null;
-  private nextViolatorSpawnTimer = 360; // randomized 300s-600s
-  private witnessCallCooldown = 12; // short grace on start so first witness call feels natural
+  private nextViolatorSpawnTimer = 360;
+  private witnessCallCooldown = 6.0; // quick initial witness call so player immediately sees how calls work!
+  private slotRotationIdx = 0;
 
   private dispatchCalls: DispatchCall[] = [];
   private incomingCall: DispatchCall | null = null;
@@ -230,12 +202,12 @@ export class GameWorldEngine {
   private activeGpsRoute: RoutePoint[] = [];
   private routeRecalcAccumulator = 0;
 
-  // Camera state (with smooth exterior/interior transitions & trauma shake)
+  // Camera state
   private titleOrbitTheta = 0.45;
   private camYaw = Math.PI;
   private camPitch = 0.34;
-  private camDistance = 14.5;
-  private camCurrentDistance = 14.5;
+  private camDistance = 14.0;
+  private camCurrentDistance = 14.0;
   private camCurrentPitch = 0.34;
   private camShakeTrauma = 0;
   private camManualTimer = 0;
@@ -243,9 +215,9 @@ export class GameWorldEngine {
   private lastPointerX = 0;
   private lastPointerY = 0;
 
-  // Pre-allocated scratch vectors (zero per-frame heap allocations!)
+  // Scratch vectors (zero per-frame heap allocations)
   private readonly scratchTarget = new THREE.Vector3();
-  private readonly camFocusCurrent = new THREE.Vector3(3.5, 2.15, -12.5);
+  private readonly camFocusCurrent = new THREE.Vector3(3.5, 2.0, -13.5);
   private readonly scratchCamDesired = new THREE.Vector3();
   private readonly scratchBoomWorld = new THREE.Vector3();
   private readonly scratchCarTowWorld = new THREE.Vector3();
@@ -256,7 +228,7 @@ export class GameWorldEngine {
   private readonly dynamicObstaclesBuf: DynamicCircleObstacle[] = [];
   private readonly witnessBuf: WitnessableViolator[] = [];
 
-  // Telemetry & dynamic resolution scaling
+  // Telemetry & DRS
   private lastTimestamp = 0;
   private elapsedSeconds = 0;
   private metricsAccumulatorMs = 0;
@@ -281,39 +253,43 @@ export class GameWorldEngine {
     this.viewportWidth = Math.max(container.clientWidth, 1);
     this.viewportHeight = Math.max(container.clientHeight, 1);
 
-    // 1. WebGL2 Renderer: ACES Filmic (1.05 exposure) + Soft PCF Shadows (zero deprecation warnings)
+    // 1. WebGL2 Renderer with strict production defaults
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
       alpha: false,
       stencil: false,
+      preserveDrawingBuffer: false,
     });
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.06;
     this.renderer.shadowMap.enabled = true;
+    // Three.js r188+ uses PCFShadowMap (PCFSoftShadowMap was deprecated in r186 and logs a WebGL warning)
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+
+    setMaxTextureAnisotropy(this.renderer.capabilities.getMaxAnisotropy());
 
     const canvas = this.renderer.domElement;
     canvas.style.width = '100%';
     canvas.style.height = '100%';
     canvas.setAttribute('role', 'img');
-    canvas.setAttribute('aria-label', 'Hookline 3D living open city and tow truck viewport');
+    canvas.setAttribute('aria-label', 'Hookline 3D living city and tow truck viewport');
     this.container.appendChild(canvas);
 
-    // 2. Scene & Atmospheric FogExp2 matching sky horizon
+    // 2. Scene & Horizon-Matched Atmospheric FogExp2
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(0xdfe8ef, 0.0021);
+    this.scene.fog = new THREE.FogExp2(0xcde2f2, 0.0032);
 
-    // 3. Camera with strict anti-z-fighting clipping planes (near: 0.5, far: 900)
+    // 3. Camera strictly configured: fov 58, near 0.5, far 650 (anti-z-fighting!)
     this.camera = new THREE.PerspectiveCamera(
-      50,
+      58,
       this.viewportWidth / this.viewportHeight,
       0.5,
-      900,
+      650,
     );
 
-    // 4. HDR Sky Dome + PMREM Environment Reflections
+    // 4. HDR Rayleigh/Mie Sky Dome + PMREM Environment Reflections
     this.skyRig = createStylizedSkyDome();
     this.scene.add(this.skyRig.mesh);
     this.tracker.track(this.skyRig.mesh);
@@ -321,33 +297,32 @@ export class GameWorldEngine {
     const envTarget = this.skyRig.createEnvironmentMap(this.renderer);
     this.tracker.track(envTarget);
     this.scene.environment = envTarget.texture;
-    this.scene.environmentIntensity = 0.96;
+    this.scene.environmentIntensity = 1.0;
 
-    // 5. Golden-Hour Directional Sun + Hemisphere Sky Bounce + Texel-Snapped Shadow Basis
-    const hemi = new THREE.HemisphereLight(0xaad8ff, 0x6c806e, 0.72);
+    // 5. Cool Sky / Warm Asphalt HemisphereLight + Texel-Snapped Sun DirectionalLight
+    const hemi = new THREE.HemisphereLight(0xaad4ff, 0x4b463d, 0.85);
     this.scene.add(hemi);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff1d2, 2.7);
+    this.sunLight = new THREE.DirectionalLight(0xfff1d2, 2.75);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 210;
+    this.sunLight.shadow.camera.far = 220;
     this.sunLight.shadow.camera.left = -this.shadowHalf;
     this.sunLight.shadow.camera.right = this.shadowHalf;
     this.sunLight.shadow.camera.top = this.shadowHalf;
     this.sunLight.shadow.camera.bottom = -this.shadowHalf;
-    this.sunLight.shadow.bias = -0.00035;
-    this.sunLight.shadow.normalBias = 0.035;
+    this.sunLight.shadow.bias = -0.00045;
+    this.sunLight.shadow.normalBias = 0.045;
     this.sunLight.shadow.radius = 2.6;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    // Precompute orthonormal light basis for texel-snapped shadow stabilization
     this.lightForward.copy(this.skyRig.sunDirection).normalize();
     this.lightRight.crossVectors(new THREE.Vector3(0, 1, 0), this.lightForward).normalize();
     this.lightUp.crossVectors(this.lightForward, this.lightRight).normalize();
     this.updateShadowFrustumCenter(0, 0);
 
-    // 6. Expanded 3x+ Living 4-District City & Walkable Impound Office
+    // 6. Non-Overlapping 4x4 City, 8-Bay Impound Yard & Walkable Impound Office
     this.worldRig = buildOpenCityNeighborhood();
     this.scene.add(this.worldRig.group);
     this.tracker.track(this.worldRig.group);
@@ -356,7 +331,7 @@ export class GameWorldEngine {
       this.impoundedBayCars.push(null);
     }
 
-    // 7. Ambient AI Traffic (14 glossy cars) & Detailed Pedestrians (20 sidewalk/crosswalk NPCs)
+    // 7. Bezier Lane-Centered AI Traffic (16 cars) & Realistic Pedestrians (20 NPCs)
     this.ambientCity = createAmbientCityTraffic();
     this.scene.add(this.ambientCity.group);
     this.tracker.track(this.ambientCity.group);
@@ -371,21 +346,21 @@ export class GameWorldEngine {
     this.scene.add(this.particles.mesh);
     this.tracker.track(this.particles.mesh);
 
-    // 10. Hero Sculpted Clearcoat Tow Truck
+    // 10. Hero Commercial Tow Truck (Hollow Cab, Clear Windows, Doors, Interior)
     this.towTruck = buildDrivableTowTruck();
-    this.towTruck.root.position.set(this.truckX, 0.0, this.truckZ);
+    this.towTruck.root.position.set(this.truckX, ROAD_ASPHALT_Y, this.truckZ);
     this.towTruck.root.rotation.y = this.truckYaw;
     this.scene.add(this.towTruck.root);
     this.tracker.track(this.towTruck.root);
 
-    // 10b. Dynamic Braided Steel Tow Cable & Forged J-Hook (links boom tip <-> target bumper)
+    // 10b. Dynamic Braided Steel Tow Cable & Forged J-Hook
     const cableMat = new THREE.MeshStandardMaterial({
       color: 0xc8d2dc,
       roughness: 0.28,
       metalness: 0.92,
     });
     this.dynamicCableMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.036, 0.036, 1.0, 8),
+      new THREE.CylinderGeometry(0.035, 0.035, 1.0, 8),
       cableMat,
     );
     this.dynamicCableMesh.visible = false;
@@ -394,24 +369,24 @@ export class GameWorldEngine {
     this.tracker.track(this.dynamicCableMesh);
 
     this.dynamicHookMesh = new THREE.Mesh(
-      new THREE.TorusGeometry(0.18, 0.055, 8, 16, Math.PI * 1.5),
+      new THREE.TorusGeometry(0.18, 0.052, 8, 16, Math.PI * 1.5),
       cableMat,
     );
     this.dynamicHookMesh.visible = false;
     this.scene.add(this.dynamicHookMesh);
     this.tracker.track(this.dynamicHookMesh);
 
-    // 11. Playable Detailed-Face On-Foot Driver Character
+    // 11. Playable 1.72m Detailed-Face Driver Character
     this.driver = buildDriverCharacter();
     this.driver.root.visible = false;
     this.scene.add(this.driver.root);
     this.tracker.track(this.driver.root);
 
-    // 12. Spawn Initial 2 Rare Badly Parked Violator Cars in Distinct Districts (not clustered!)
-    this.spawnInitialViolators();
+    // 12. Spawn Initial Single Visibly Malparked Car (Strict 1-Call-at-a-Time!)
+    this.spawnInitialViolator();
     this.nextViolatorSpawnTimer = this.randomSpawnInterval();
 
-    // 13. Post-Processing Pipeline (Bloom + Subtle Vignette + OutputPass)
+    // 13. Subtle Selective Post-Processing (High/Ultra only: threshold 0.94, strength 0.16!)
     const renderTarget = new THREE.WebGLRenderTarget(this.viewportWidth, this.viewportHeight, {
       samples: 4,
       type: THREE.HalfFloatType,
@@ -423,15 +398,14 @@ export class GameWorldEngine {
 
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(Math.max(1, this.viewportWidth / 2), Math.max(1, this.viewportHeight / 2)),
-      0.28,
-      0.48,
-      1.08,
+      0.16,
+      0.35,
+      0.94,
     );
     this.composer.addPass(this.bloomPass);
-    this.composer.addPass(new ShaderPass(VignetteGradeShader));
     this.composer.addPass(new OutputPass());
 
-    // 14. Unified Input Manager
+    // 14. Input Manager
     this.input = new InputManager({
       onPrimaryAction: () => this.triggerPrimaryAction(),
       onEnterExitTruck: () => this.toggleEnterExitTruck(),
@@ -488,9 +462,39 @@ export class GameWorldEngine {
     if (this.pendingClaimsCount === 0) {
       this.worldRig.triggerCustomerDeparture();
     } else {
-      // Another claimant walks in next
       this.worldRig.triggerCustomerArrival();
     }
+  }
+
+  /** Interactive Close-Up Key-Turn Controls */
+  public setKeyTurnFocus(session: KeyTurnSession | null): void {
+    this.keyTurnSession = session;
+    if (session) {
+      soundEngine.silenceContinuous();
+      this.worldRig.setStaffKeyVisual(true, 0, session.fromStaffSide);
+    } else {
+      this.worldRig.setStaffKeyVisual(false, 0, false);
+    }
+  }
+
+  public setKeyTurnProgress(progress: number): void {
+    if (!this.keyTurnSession) return;
+    const clamped = Math.max(0, Math.min(1, progress));
+    const dir = this.keyTurnSession.mode === 'unlock' ? 1 : -1;
+    this.worldRig.setStaffKeyVisual(true, dir * clamped * (Math.PI * 0.55), this.keyTurnSession.fromStaffSide);
+  }
+
+  public completeKeyTurn(mode: 'unlock' | 'lock'): void {
+    const locked = mode === 'lock';
+    this.worldRig.setStaffDoorLocked(locked);
+    this.worldRig.setStaffKeyVisual(false, 0, false);
+    this.keyTurnSession = null;
+    this.callbacks.onToast?.(
+      locked
+        ? 'Staff door locked securely behind you.'
+        : 'Staff door unlocked — step behind the counter!',
+    );
+    this.emitHudState();
   }
 
   public releaseImpoundBays(bayIndices: number[]): void {
@@ -512,9 +516,7 @@ export class GameWorldEngine {
 
   public setServiceWindowFocus(active: boolean): void {
     this.serviceWindowFocus = active;
-    if (active) {
-      soundEngine.silenceContinuous();
-    }
+    if (active) soundEngine.silenceContinuous();
   }
 
   public setPlaying(playing: boolean): void {
@@ -522,8 +524,8 @@ export class GameWorldEngine {
     this.input.setEnabled(playing);
     if (playing) {
       this.camYaw = normalizeAngle(this.truckYaw + Math.PI);
-      this.camPitch = this.playerMode === 'driving' ? 0.34 : 0.32;
-      this.camDistance = this.playerMode === 'driving' ? 14.5 : 7.8;
+      this.camPitch = this.playerMode === 'driving' ? 0.34 : 0.3;
+      this.camDistance = this.playerMode === 'driving' ? 14.0 : 7.4;
       this.camManualTimer = 0;
       this.recomputeGpsRoute();
       this.emitHudState();
@@ -573,13 +575,9 @@ export class GameWorldEngine {
     if (!violator) return;
 
     for (const call of this.dispatchCalls) {
-      if (call.violatorId === violator.slotId) {
-        call.isAccepted = true;
-      }
+      if (call.violatorId === violator.slotId) call.isAccepted = true;
     }
-    if (this.incomingCall?.violatorId === violator.slotId) {
-      this.incomingCall = null;
-    }
+    if (this.incomingCall?.violatorId === violator.slotId) this.incomingCall = null;
 
     this.activeGpsTarget = {
       kind: 'violator',
@@ -599,9 +597,7 @@ export class GameWorldEngine {
     const call = this.dispatchCalls.find((c) => c.id === callId);
     if (!call) return;
     call.isAccepted = true;
-    if (this.incomingCall?.id === callId) {
-      this.incomingCall = null;
-    }
+    if (this.incomingCall?.id === callId) this.incomingCall = null;
     this.unreadCallCount = Math.max(0, this.unreadCallCount - 1);
     this.setGpsWaypoint('violator', call.violatorId);
   }
@@ -627,7 +623,7 @@ export class GameWorldEngine {
     return Math.round((base + severityBonus + callBonus) * mult);
   }
 
-  /** Witness-based citizen dispatch call triggered ONLY when a pedestrian spots an unreported violator! */
+  /** Strict 1-Call-at-a-Time Witness Dispatch Report */
   private handleWitnessReport(violatorId: string, witnessName: string): void {
     if (this.dispatchCalls.length >= MAX_QUEUED_CALLS) return;
     if (this.dispatchCalls.some((c) => c.violatorId === violatorId)) return;
@@ -649,11 +645,11 @@ export class GameWorldEngine {
       witnessName,
     });
 
-    this.dispatchCalls = [call, ...this.dispatchCalls];
+    this.dispatchCalls = [call];
     this.incomingCall = call;
-    this.incomingCallTimer = 14.5;
-    this.unreadCallCount += 1;
-    this.witnessCallCooldown = 36;
+    this.incomingCallTimer = 15.0;
+    this.unreadCallCount = 1;
+    this.witnessCallCooldown = 45;
 
     soundEngine.playPhoneRing();
     this.emitHudState();
@@ -676,15 +672,18 @@ export class GameWorldEngine {
     );
   }
 
-  /** Computes clean surface ground Y for on-foot driver (road 0.0, sidewalk/yard 0.14, office 0.165) */
   private getGroundY(x: number, z: number): number {
     const b = this.worldRig.officeInteriorBounds;
     if (x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ) {
-      return 0.165;
+      return OFFICE_FLOOR_Y;
+    }
+    // Impound lot block (+7..+47, -47..-7) sits cleanly at IMPOUND_LOT_Y = 0.02
+    if (x >= 7 && x <= 47 && z >= -47 && z <= -7) {
+      return IMPOUND_LOT_Y;
     }
     const onRoadX = CITY_ROAD_AXES.some((ax) => Math.abs(x - ax) < 7.0);
     const onRoadZ = CITY_ROAD_AXES.some((az) => Math.abs(z - az) < 7.0);
-    return onRoadX || onRoadZ ? 0.0 : 0.14;
+    return onRoadX || onRoadZ ? ROAD_ASPHALT_Y : SIDEWALK_TOP_Y;
   }
 
   private isInsideImpoundOffice(x: number, z: number): boolean {
@@ -692,17 +691,15 @@ export class GameWorldEngine {
     return x >= b.minX - 0.5 && x <= b.maxX + 0.5 && z >= b.minZ - 0.5 && z <= b.maxZ + 0.5;
   }
 
-  /** Computes world position of the tow truck's rear winch hitch zone */
   private getTruckRearWinchWorld(): { x: number; z: number } {
     return {
-      x: this.truckX - Math.sin(this.truckYaw) * 4.15,
-      z: this.truckZ - Math.cos(this.truckYaw) * 4.15,
+      x: this.truckX - Math.sin(this.truckYaw) * 3.85,
+      z: this.truckZ - Math.cos(this.truckYaw) * 3.85,
     };
   }
 
-  /** Computes world position of a violator car's front bumper tow eye */
   private getViolatorFrontBumperWorld(v: ActiveViolator): { x: number; z: number } {
-    const hl = v.car.halfLength + 0.18;
+    const hl = v.car.halfLength + 0.16;
     return {
       x: v.x + Math.sin(v.yaw) * hl,
       z: v.z + Math.cos(v.yaw) * hl,
@@ -710,7 +707,7 @@ export class GameWorldEngine {
   }
 
   public toggleEnterExitTruck(): void {
-    if (!this.playing || this.hookingTarget || this.unhookingProgress > 0) return;
+    if (!this.playing || this.hookingTarget || this.unhookingProgress > 0 || this.keyTurnSession) return;
 
     if (this.playerMode === 'driving') {
       this.truckSpeed = 0;
@@ -719,9 +716,9 @@ export class GameWorldEngine {
       const sinY = Math.sin(this.truckYaw);
       const cosY = Math.cos(this.truckYaw);
       const candidates: Array<[number, number]> = [
-        [this.truckX + cosY * 2.5 + sinY * 1.1, this.truckZ - sinY * 2.5 + cosY * 1.1],
-        [this.truckX - cosY * 2.5 + sinY * 1.1, this.truckZ + sinY * 2.5 + cosY * 1.1],
-        [this.truckX + sinY * 4.6, this.truckZ + cosY * 4.6],
+        [this.truckX + cosY * 2.4 + sinY * 1.0, this.truckZ - sinY * 2.4 + cosY * 1.0],
+        [this.truckX - cosY * 2.4 + sinY * 1.0, this.truckZ + sinY * 2.4 + cosY * 1.0],
+        [this.truckX + sinY * 4.4, this.truckZ + cosY * 4.4],
       ];
 
       let chosenX = candidates[0][0];
@@ -748,21 +745,21 @@ export class GameWorldEngine {
       this.driver.root.rotation.y = this.driverYaw;
       this.driver.root.visible = true;
       this.playerMode = 'walking';
-      this.camDistance = 7.6;
-      this.camPitch = 0.32;
+      this.camDistance = 7.2;
+      this.camPitch = 0.3;
       soundEngine.silenceContinuous();
       soundEngine.playDoorOpen();
-      this.particles.emitDust(this.driverX, gy + 0.2, this.driverZ, 0, 0.3, 0, 0.6);
+      this.particles.emitDust(this.driverX, gy + 0.18, this.driverZ, 0, 0.28, 0, 0.55);
       this.recomputeGpsRoute();
       this.emitHudState();
       return;
     }
 
     const dist = Math.hypot(this.driverX - this.truckX, this.driverZ - this.truckZ);
-    if (dist <= 5.8) {
+    if (dist <= 5.6) {
       this.playerMode = 'driving';
       this.driver.root.visible = false;
-      this.camDistance = 14.5;
+      this.camDistance = 14.0;
       this.camPitch = 0.34;
       this.camManualTimer = 0;
       soundEngine.playDoorClose();
@@ -774,9 +771,19 @@ export class GameWorldEngine {
   }
 
   public triggerPrimaryAction(): void {
-    if (!this.playing || this.hookingTarget || this.unhookingProgress > 0) return;
+    if (!this.playing || this.hookingTarget || this.unhookingProgress > 0 || this.keyTurnSession) return;
     const action = this.currentAction;
     if (action.type === 'none') return;
+
+    if (action.type === 'staff_door') {
+      const locked = this.worldRig.isStaffDoorLocked();
+      const fromStaffSide = this.driverX > this.worldRig.staffDoorPos.x;
+      this.callbacks.onStartKeyTurn?.({
+        mode: locked ? 'unlock' : 'lock',
+        fromStaffSide,
+      });
+      return;
+    }
 
     if (action.type === 'cash_box') {
       soundEngine.playCashRegister();
@@ -789,7 +796,6 @@ export class GameWorldEngine {
       return;
     }
 
-    // STEP 3 OF MANUAL TOWING: Start crisp animated manual cable & hook latch sequence on foot!
     if (action.type === 'hook_car' && action.targetId && this.playerMode === 'walking') {
       const target = this.activeViolators.find(
         (v) => v.slotId === action.targetId && v.state === 'parked',
@@ -811,7 +817,6 @@ export class GameWorldEngine {
       return;
     }
 
-    // STEP 4B: Manual on-foot unhook & deposit at Car Dump Drop-Off Bay (or roadside release)
     if (action.type === 'deposit_car' && this.towedViolator && this.playerMode === 'walking') {
       this.isUnhookingForDeposit = true;
       this.unhookingProgress = 0.001;
@@ -829,17 +834,17 @@ export class GameWorldEngine {
   private finishManualHookUp(target: ActiveViolator): void {
     target.state = 'towed';
     target.marker.visible = false;
+    target.car.bodyGroup.rotation.z = 0; // clear any curb tilt once lifted
     target.suspensionDip = 1.0;
     this.towedViolator = target;
     this.hookingTarget = null;
     this.hookingProgress = 0;
 
-    this.triggerCameraShake(0.38);
+    this.triggerCameraShake(0.35);
     const bumper = this.getViolatorFrontBumperWorld(target);
-    this.particles.emitBurst(bumper.x, 0.72, bumper.z, 0xffbe3b, 16);
+    this.particles.emitBurst(bumper.x, 0.68, bumper.z, 0xffbe3b, 16);
     soundEngine.playHookLatch();
 
-    // Auto-switch GPS route to the Car Dump Drop-Off Bay!
     this.activeGpsTarget = {
       kind: 'impound',
       id: 'car-dump',
@@ -849,7 +854,7 @@ export class GameWorldEngine {
       z: this.worldRig.dropOffCenter.z,
     };
     this.recomputeGpsRoute();
-    this.callbacks.onToast?.(`Hook latched! Climb into your truck and haul to the Car Dump.`);
+    this.callbacks.onToast?.('Hook latched! Climb into your truck and haul to the Car Dump.');
     this.emitHudState();
   }
 
@@ -863,14 +868,13 @@ export class GameWorldEngine {
       return;
     }
 
-    // Roadside release
     target.state = 'parked';
     target.car.bodyGroup.position.y = 0;
     target.car.bodyGroup.rotation.x = 0;
     target.marker.visible = true;
-    target.marker.position.set(target.x, 2.55, target.z);
+    target.marker.position.set(target.x, 2.5, target.z);
     this.towedViolator = null;
-    this.particles.emitDust(target.x, 0.35, target.z, 0, 0.5, 0, 0.85);
+    this.particles.emitDust(target.x, 0.3, target.z, 0, 0.5, 0, 0.8);
     if (this.activeGpsTarget?.kind === 'impound') {
       this.activeGpsTarget = null;
       this.activeGpsRoute = [];
@@ -885,22 +889,21 @@ export class GameWorldEngine {
 
     this.towedViolator = null;
     soundEngine.playCashRegister();
-    this.triggerCameraShake(0.32);
+    this.triggerCameraShake(0.3);
     this.particles.emitBurst(
       this.worldRig.dropOffCenter.x,
-      1.0,
+      0.95,
       this.worldRig.dropOffCenter.z,
       0x48e08a,
-      20,
+      18,
     );
 
     const matchedCall = this.dispatchCalls.find((c) => c.violatorId === deposited.slotId);
     const wasDispatchCall = Boolean(matchedCall);
     if (matchedCall) {
-      this.dispatchCalls = this.dispatchCalls.filter((c) => c.violatorId !== deposited.slotId);
-      if (this.incomingCall?.violatorId === deposited.slotId) {
-        this.incomingCall = null;
-      }
+      this.dispatchCalls = [];
+      this.incomingCall = null;
+      this.unreadCallCount = 0;
     }
 
     if (
@@ -921,7 +924,9 @@ export class GameWorldEngine {
     cleanupTracker.track(deposited.car.root);
     cleanupTracker.dispose();
 
-    const bayIdx = this.nextBayIndex % this.worldRig.impoundBays.length;
+    // Park newly impounded vehicle in open bays 4..7 (preserving the 4 pre-occupied bays 0..3!)
+    const dynamicBayCount = Math.max(1, this.worldRig.impoundBays.length - 4);
+    const bayIdx = 4 + ((this.nextBayIndex - 4) % dynamicBayCount);
     this.nextBayIndex += 1;
 
     const existing = this.impoundedBayCars[bayIdx];
@@ -934,11 +939,11 @@ export class GameWorldEngine {
     const bay = this.worldRig.impoundBays[bayIdx];
     const parkedCar = buildStylizedVehicle({
       style: slot?.style ?? 'sedan',
-      color: slot?.color ?? 0xd93829,
+      color: slot?.color ?? 0xd93628,
       label: deposited.car.label,
       hazardLights: false,
     });
-    parkedCar.root.position.set(bay.x, 0.14, bay.z);
+    parkedCar.root.position.set(bay.x, IMPOUND_LOT_Y, bay.z);
     parkedCar.root.rotation.y = bay.rotY;
     this.scene.add(parkedCar.root);
     const bayTracker = new ResourceTracker();
@@ -956,7 +961,7 @@ export class GameWorldEngine {
       depositedAt: Date.now(),
     };
 
-    // Trigger arriving customer physically walking into the Impound Office!
+    // Physically spawn citizen walking into the Impound Office!
     this.worldRig.triggerCustomerArrival();
 
     this.callbacks.onImpoundDeposit?.({
@@ -966,49 +971,34 @@ export class GameWorldEngine {
       wasDispatchCall,
     });
 
-    // Reset rare spawn timer (5–10 minutes) if below cap
-    if (this.activeViolators.length < MAX_ACTIVE_VIOLATORS && this.nextViolatorSpawnTimer <= 0) {
-      this.nextViolatorSpawnTimer = this.randomSpawnInterval();
-    }
+    // Realistic quiet cooldown (5–10 minutes) before the next malparked car appears!
+    this.nextViolatorSpawnTimer = this.randomSpawnInterval();
     this.emitHudState();
   }
 
-  /** Spawns 2 initial badly parked cars spread across distinct districts, never clustered near player. */
-  private spawnInitialViolators(): void {
-    const slots = [...this.worldRig.violationSpawnSlots];
-    // Shuffle deterministically-varied slots
-    for (let i = slots.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [slots[i], slots[j]] = [slots[j], slots[i]];
-    }
-
-    const usedDistricts = new Set<string>();
-    for (const slot of slots) {
-      if (this.activeViolators.length >= INITIAL_VIOLATORS) break;
-      const distFromYard = Math.hypot(slot.x - this.truckX, slot.z - this.truckZ);
-      if (distFromYard < 42) continue;
-      if (usedDistricts.has(slot.district)) continue;
-      this.spawnSingleViolator(slot);
-      usedDistricts.add(slot.district);
-    }
+  /** Spawns 1 initial visibly malparked car near Downtown/Commercial so player has an immediate job. */
+  private spawnInitialViolator(): void {
+    const slots = this.worldRig.violationSpawnSlots;
+    if (slots.length === 0) return;
+    // Start with the first visibly dramatic malparked car (crosswalk straddler or double-parked lane blocker)
+    this.spawnSingleViolator(slots[0]);
+    this.slotRotationIdx = 1;
   }
 
-  /** Spawns 1 rare violator out of immediate camera view (strictly enforcing max cap of 3 city-wide). */
   private trySpawnOneRareViolator(): void {
     if (this.activeViolators.length >= MAX_ACTIVE_VIOLATORS) return;
-    const usedIds = new Set(this.activeViolators.map((v) => v.slotId));
+    const slots = this.worldRig.violationSpawnSlots;
     const px = this.playerMode === 'driving' ? this.truckX : this.driverX;
     const pz = this.playerMode === 'driving' ? this.truckZ : this.driverZ;
 
-    const candidates = this.worldRig.violationSpawnSlots.filter((s) => {
-      if (usedIds.has(s.id)) return false;
-      const d = Math.hypot(s.x - px, s.z - pz);
-      return d >= 64;
-    });
-    if (candidates.length === 0) return;
-
-    const pick = candidates[Math.floor(Math.random() * candidates.length)];
-    this.spawnSingleViolator(pick);
+    for (let attempt = 0; attempt < slots.length; attempt++) {
+      const slot = slots[(this.slotRotationIdx + attempt) % slots.length];
+      if (Math.hypot(slot.x - px, slot.z - pz) >= 48) {
+        this.slotRotationIdx = (this.slotRotationIdx + attempt + 1) % slots.length;
+        this.spawnSingleViolator(slot);
+        return;
+      }
+    }
   }
 
   private spawnSingleViolator(slot: ViolationSpawnSlot): void {
@@ -1018,13 +1008,14 @@ export class GameWorldEngine {
       label: slot.label,
       hazardLights: true,
     });
-    const gy = slot.reason === 'Parked on Sidewalk' ? 0.14 : 0.0;
+    const gy = slot.reason === 'Parked on Sidewalk' ? ROAD_ASPHALT_Y + 0.08 : ROAD_ASPHALT_Y;
     car.root.position.set(slot.x, gy, slot.z);
     car.root.rotation.y = slot.rotY;
+    if (slot.curbTiltZ) car.bodyGroup.rotation.z = slot.curbTiltZ;
     this.scene.add(car.root);
 
     const marker = buildViolationMarker();
-    marker.position.set(slot.x, 2.55, slot.z);
+    marker.position.set(slot.x, 2.45, slot.z);
     this.scene.add(marker);
 
     this.activeViolators.push({
@@ -1071,14 +1062,18 @@ export class GameWorldEngine {
       });
     }
 
-    this.bloomPass.strength = next.preset === 'ultra' ? 0.32 : 0.25;
+    // Selective subtle bloom (strength 0.16, radius 0.35, threshold 0.94)
+    this.bloomPass.strength = next.preset === 'ultra' ? 0.18 : 0.16;
+    this.bloomPass.radius = 0.35;
+    this.bloomPass.threshold = 0.94;
     this.applyEffectivePixelRatio();
   }
 
   private getTargetPixelRatio(): number {
+    const maxCap = PRESET_MAX_DPR[this.settings.preset];
     const deviceDpr = Math.min(window.devicePixelRatio || 1, 2.0);
-    const raw = this.settings.resolutionScale * Math.max(deviceDpr, 1.0);
-    return Math.min(2.4, Math.max(0.5, raw));
+    const desired = Math.min(maxCap, this.settings.resolutionScale * Math.max(deviceDpr * 0.85, 1.0));
+    return Math.max(0.6, desired);
   }
 
   private applyEffectivePixelRatio(): void {
@@ -1113,7 +1108,7 @@ export class GameWorldEngine {
 
   private bindCanvasPointerListeners(canvas: HTMLCanvasElement): void {
     const onPointerDown = (e: PointerEvent) => {
-      if (this.activePointerId !== null) return;
+      if (this.activePointerId !== null || this.keyTurnSession) return;
       this.activePointerId = e.pointerId;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
@@ -1121,7 +1116,7 @@ export class GameWorldEngine {
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      if (e.pointerId !== this.activePointerId) return;
+      if (e.pointerId !== this.activePointerId || this.keyTurnSession) return;
       const dx = e.clientX - this.lastPointerX;
       const dy = e.clientY - this.lastPointerY;
       this.lastPointerX = e.clientX;
@@ -1139,16 +1134,14 @@ export class GameWorldEngine {
     const onPointerUp = (e: PointerEvent) => {
       if (e.pointerId !== this.activePointerId) return;
       this.activePointerId = null;
-      if (canvas.hasPointerCapture(e.pointerId)) {
-        canvas.releasePointerCapture(e.pointerId);
-      }
+      if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
     };
 
     const onWheel = (e: WheelEvent) => {
-      if (!this.playing) return;
+      if (!this.playing || this.keyTurnSession) return;
       e.preventDefault();
-      const minD = this.playerMode === 'driving' ? 9.5 : 4.2;
-      const maxD = this.playerMode === 'driving' ? 22.0 : 12.5;
+      const minD = this.playerMode === 'driving' ? 9.5 : 4.0;
+      const maxD = this.playerMode === 'driving' ? 21.0 : 12.0;
       this.camDistance = Math.min(maxD, Math.max(minD, this.camDistance + e.deltaY * 0.01));
     };
 
@@ -1186,9 +1179,9 @@ export class GameWorldEngine {
   }
 
   /**
-   * Texel-snapped directional shadow frustum stabilization:
-   * Projects player focus into light-space basis and rounds to exact shadow-map texel
-   * increments so shadow edges NEVER crawl or shimmer while driving!
+   * Texel-snapped directional shadow stabilization:
+   * Quantizes light target position to exact shadow-map texel multiples
+   * (`texelWorldSize = (shadowHalf * 2) / mapSize`) and places sun at `target + sunDir * 95`.
    */
   private updateShadowFrustumCenter(x: number, z: number): void {
     const mapSize = Math.max(1024, SHADOW_MAP_SIZES[this.settings.shadows] || 2048);
@@ -1208,20 +1201,16 @@ export class GameWorldEngine {
     this.sunLight.target.position.set(tx, ty, tz);
     this.sunLight.position
       .copy(this.lightForward)
-      .multiplyScalar(92)
+      .multiplyScalar(95)
       .add(this.sunLight.target.position);
   }
 
   private buildDynamicObstacles(excludeTruck: boolean): DynamicCircleObstacle[] {
     this.dynamicObstaclesBuf.length = 0;
 
-    // 1. All AI traffic cars
     const traffic = this.ambientCity.getTrafficObstacles();
-    for (let i = 0; i < traffic.length; i++) {
-      this.dynamicObstaclesBuf.push(traffic[i]);
-    }
+    for (let i = 0; i < traffic.length; i++) this.dynamicObstaclesBuf.push(traffic[i]);
 
-    // 2. All parked violator cars
     for (let i = 0; i < this.activeViolators.length; i++) {
       const v = this.activeViolators[i];
       if (v.state === 'parked') {
@@ -1229,15 +1218,13 @@ export class GameWorldEngine {
       }
     }
 
-    // 3. Tow truck (for on-foot driver)
     if (!excludeTruck) {
       this.dynamicObstaclesBuf.push({
         x: this.truckX,
         z: this.truckZ,
-        radius: TRUCK_RADIUS * 0.94,
+        radius: TRUCK_RADIUS * 0.92,
       });
     }
-
     return this.dynamicObstaclesBuf;
   }
 
@@ -1245,37 +1232,37 @@ export class GameWorldEngine {
     const input = this.input.sample();
     if (this.impactSoundCooldown > 0) this.impactSoundCooldown -= dt;
 
+    if (this.keyTurnSession) {
+      soundEngine.silenceContinuous();
+      return;
+    }
+
     if (Math.abs(input.lookX) > 0.02 || Math.abs(input.lookY) > 0.02) {
       this.camYaw = normalizeAngle(this.camYaw - input.lookX * dt * 2.2);
       this.camPitch = Math.min(0.95, Math.max(0.14, this.camPitch + input.lookY * dt * 1.4));
       this.camManualTimer = 2.4;
     }
 
-    // Step active 4-step manual hook-up or unhook animation sequence
     if (this.hookingTarget) {
       const hookRate = 0.88 * (1 + (this.winchLevel - 1) * 0.2);
       this.hookingProgress = Math.min(1, this.hookingProgress + dt * hookRate);
-      // Turn driver toward target bumper & play crouch/latch pose
       const bumper = this.getViolatorFrontBumperWorld(this.hookingTarget);
       const faceYaw = Math.atan2(bumper.x - this.driverX, bumper.z - this.driverZ);
-      this.driverYaw = normalizeAngle(this.driverYaw + normalizeAngle(faceYaw - this.driverYaw) * Math.min(1, dt * 12));
+      this.driverYaw = normalizeAngle(
+        this.driverYaw + normalizeAngle(faceYaw - this.driverYaw) * Math.min(1, dt * 12),
+      );
       this.driver.root.rotation.y = this.driverYaw;
       this.driver.leftArm.rotation.x = -0.9 - Math.sin(this.hookingProgress * Math.PI * 3) * 0.25;
       this.driver.rightArm.rotation.x = -1.05 + Math.sin(this.hookingProgress * Math.PI * 3) * 0.25;
       this.driver.bodyGroup.position.y = -0.14 * Math.sin(this.hookingProgress * Math.PI);
       this.towTruck.winchDrum.rotation.x += dt * 7.5;
-
-      if (this.hookingProgress >= 1) {
-        this.finishManualHookUp(this.hookingTarget);
-      }
+      if (this.hookingProgress >= 1) this.finishManualHookUp(this.hookingTarget);
     } else if (this.unhookingProgress > 0) {
       this.unhookingProgress = Math.min(1, this.unhookingProgress + dt * 1.35);
       this.driver.leftArm.rotation.x = -0.85;
       this.driver.rightArm.rotation.x = -0.95;
       this.towTruck.winchDrum.rotation.x -= dt * 7.5;
-      if (this.unhookingProgress >= 1) {
-        this.finishManualUnhook();
-      }
+      if (this.unhookingProgress >= 1) this.finishManualUnhook();
     } else if (this.playerMode === 'driving') {
       this.stepTruckDriving(dt, input.moveX, input.moveY, input.brake);
     } else {
@@ -1283,23 +1270,16 @@ export class GameWorldEngine {
       this.truckSpeed *= Math.max(0, 1 - dt * 5.0);
     }
 
-    // Boom hoist elevation & winch drum rotation
     const targetBoom = this.towedViolator ? 1 : this.hookingTarget ? 0.35 : 0;
     const winchSpeed = 5.5 * (1 + (this.winchLevel - 1) * 0.25);
     this.boomElevation += (targetBoom - this.boomElevation) * (1 - Math.exp(-dt * winchSpeed));
     this.towTruck.boomPivot.rotation.x = this.boomElevation * 0.22;
 
-    if (this.towedViolator) {
-      this.stepTowedCar(dt, this.towedViolator);
-    }
-
-    // Update dynamic braided steel tow cable + forged J-hook mesh!
+    if (this.towedViolator) this.stepTowedCar(dt, this.towedViolator);
     this.updateDynamicTowCable();
-
-    // Update diegetic alignment guide behind tow truck rear winch when near a violator
     this.updateRearAlignmentGuide();
 
-    // Rare realistic violator spawner (every 5–10 minutes while < 3 active city-wide)
+    // Rare 5–10 minute violator spawner when city is clear (strict 1-at-a-time!)
     if (this.activeViolators.length < MAX_ACTIVE_VIOLATORS) {
       this.nextViolatorSpawnTimer -= dt;
       if (this.nextViolatorSpawnTimer <= 0) {
@@ -1308,17 +1288,12 @@ export class GameWorldEngine {
       }
     }
 
-    if (this.witnessCallCooldown > 0) {
-      this.witnessCallCooldown -= dt;
-    }
+    if (this.witnessCallCooldown > 0) this.witnessCallCooldown -= dt;
     if (this.incomingCall) {
       this.incomingCallTimer -= dt;
-      if (this.incomingCallTimer <= 0) {
-        this.incomingCall = null;
-      }
+      if (this.incomingCallTimer <= 0) this.incomingCall = null;
     }
 
-    // Refresh GPS street route dynamically every 250ms while active
     if (this.activeGpsTarget) {
       this.routeRecalcAccumulator += dt;
       if (this.routeRecalcAccumulator >= 0.25) {
@@ -1330,7 +1305,6 @@ export class GameWorldEngine {
     this.currentAction = this.computeContextualAction();
   }
 
-  /** Renders real-time braided steel tow cable stretching from boom pulley tip to hooked car bumper! */
   private updateDynamicTowCable(): void {
     const activeCar = this.towedViolator ?? this.hookingTarget;
     if (!activeCar) {
@@ -1350,7 +1324,6 @@ export class GameWorldEngine {
     this.scratchCarTowWorld.copy(activeCar.car.frontTowPointLocal);
     activeCar.car.bodyGroup.localToWorld(this.scratchCarTowWorld);
 
-    // During manual hook-up animation, smoothly extend the steel cable from boom -> bumper!
     if (this.hookingTarget) {
       const extendT = Math.min(1, this.hookingProgress * 1.18);
       this.scratchCarTowWorld.lerpVectors(this.scratchBoomWorld, this.scratchCarTowWorld, extendT);
@@ -1380,7 +1353,6 @@ export class GameWorldEngine {
     this.dynamicHookMesh.rotation.set(0, activeCar.yaw, Math.PI * 0.65);
   }
 
-  /** Shows subtle diegetic rear winch alignment arc when backing up near an illegally parked car. */
   private updateRearAlignmentGuide(): void {
     if (this.towedViolator || this.hookingTarget) {
       this.towTruck.alignmentGuide.visible = false;
@@ -1396,12 +1368,12 @@ export class GameWorldEngine {
       if (d < bestDist) bestDist = d;
     }
 
-    const hookRange = 6.8 + (this.winchLevel - 1) * 0.7;
+    const hookRange = 6.5 + (this.winchLevel - 1) * 0.6;
     if (bestDist <= 14.5) {
       this.towTruck.alignmentGuide.visible = true;
       const aligned = bestDist <= hookRange;
       this.towTruck.alignmentGuideMat.color.setHex(aligned ? 0x48e08a : 0xffbe3b);
-      this.towTruck.alignmentGuideMat.opacity = aligned ? 0.82 : 0.45;
+      this.towTruck.alignmentGuideMat.opacity = aligned ? 0.85 : 0.45;
     } else {
       this.towTruck.alignmentGuide.visible = false;
     }
@@ -1409,8 +1381,8 @@ export class GameWorldEngine {
 
   private stepTruckDriving(dt: number, steerInput: number, throttleInput: number, handbrake: boolean): void {
     const truckMult = 1 + (this.truckLevel - 1) * 0.14;
-    const maxForward = 21.0 * truckMult;
-    const maxReverse = -8.0 * (1 + (this.truckLevel - 1) * 0.08);
+    const maxForward = 20.5 * truckMult;
+    const maxReverse = -7.8 * (1 + (this.truckLevel - 1) * 0.08);
     const towPenalty = this.towedViolator ? Math.min(0.98, 0.85 + (this.winchLevel - 1) * 0.03) : 1.0;
 
     let accel = 0;
@@ -1426,14 +1398,14 @@ export class GameWorldEngine {
         isBraking = true;
         accel = 27.0 * throttleInput;
       } else {
-        accel = 14.4 * truckMult * towPenalty * throttleInput;
+        accel = 14.2 * truckMult * towPenalty * throttleInput;
       }
     } else if (throttleInput < -0.05) {
       if (this.truckSpeed > 0.5) {
         isBraking = true;
         accel = 27.0 * throttleInput;
       } else {
-        accel = 9.8 * throttleInput;
+        accel = 9.6 * throttleInput;
       }
     } else {
       const drag = 6.0 * dt;
@@ -1458,12 +1430,9 @@ export class GameWorldEngine {
       this.truckYaw = normalizeAngle(this.truckYaw + yawRate * dt);
     }
 
-    const vx = Math.sin(this.truckYaw) * this.truckSpeed;
-    const vz = Math.cos(this.truckYaw) * this.truckSpeed;
-    const nextX = this.truckX + vx * dt;
-    const nextZ = this.truckZ + vz * dt;
+    const nextX = this.truckX + Math.sin(this.truckYaw) * this.truckSpeed * dt;
+    const nextZ = this.truckZ + Math.cos(this.truckYaw) * this.truckSpeed * dt;
 
-    // Unified Solid Spatial Collision with smooth sliding velocity projection!
     const dynObs = this.buildDynamicObstacles(true);
     const resolved = this.worldRig.collision.resolveCircle(
       nextX,
@@ -1474,7 +1443,6 @@ export class GameWorldEngine {
     );
 
     if (resolved.collided) {
-      // Project truck forward velocity along the wall tangent so it glides smoothly instead of snagging
       const fwdX = Math.sin(this.truckYaw);
       const fwdZ = Math.cos(this.truckYaw);
       const intoWall = -(fwdX * resolved.normalX + fwdZ * resolved.normalZ) * Math.sign(this.truckSpeed || 1);
@@ -1485,7 +1453,6 @@ export class GameWorldEngine {
           soundEngine.playCollisionThud(intensity);
           this.impactSoundCooldown = 0.28;
         }
-        // Damp normal impact component + slight realistic bounce on hard hits
         const slideKeep = Math.max(0.18, 1.0 - intoWall * 0.82);
         this.truckSpeed *= slideKeep;
       }
@@ -1494,59 +1461,56 @@ export class GameWorldEngine {
     this.truckX = resolved.x;
     this.truckZ = resolved.z;
 
-    const truckGroundY = this.getGroundY(this.truckX, this.truckZ) > 0.05 ? 0.1 : 0.0;
+    const truckGroundY = this.getGroundY(this.truckX, this.truckZ);
     this.towTruck.root.position.set(this.truckX, truckGroundY, this.truckZ);
     this.towTruck.root.rotation.y = this.truckYaw;
     this.towTruck.frontLeftPivot.rotation.y = this.truckSteerAngle;
     this.towTruck.frontRightPivot.rotation.y = this.truckSteerAngle;
 
-    this.truckWheelSpin += (this.truckSpeed * dt) / 0.5;
+    // Exact ground-speed wheel angular rotation (omega = v / r, r = 0.48m)
+    this.truckWheelSpin += (this.truckSpeed * dt) / 0.48;
     for (const wheel of this.towTruck.wheelMeshes) {
       wheel.rotation.x = this.truckWheelSpin;
     }
 
-    const targetPitch = isBraking ? 0.042 : -accel * 0.0022;
-    const targetRoll = -this.truckSteerAngle * Math.min(absSpeed / 14, 1) * 0.068;
+    const targetPitch = isBraking ? 0.04 : -accel * 0.0022;
+    const targetRoll = -this.truckSteerAngle * Math.min(absSpeed / 14, 1) * 0.065;
     const suspDamp = 1 - Math.exp(-dt * 8);
     this.truckPitch += (targetPitch - this.truckPitch) * suspDamp;
     this.truckRoll += (targetRoll - this.truckRoll) * suspDamp;
     this.towTruck.chassisGroup.rotation.x = this.truckPitch;
     this.towTruck.chassisGroup.rotation.z = this.truckRoll;
 
-    this.towTruck.brakeLightMat.emissiveIntensity = isBraking ? 3.2 : 0.55;
-    this.towTruck.reverseLightMat.emissiveIntensity = this.truckSpeed < -0.35 ? 2.6 : 0.1;
+    this.towTruck.brakeLightMat.emissiveIntensity = isBraking ? 3.2 : 0.6;
+    this.towTruck.reverseLightMat.emissiveIntensity = this.truckSpeed < -0.35 ? 2.6 : 0.14;
 
-    // Continuous engine hum & tire screech audio
     const speedNorm = absSpeed / Math.max(1, maxForward);
     const hardCorner = absSpeed > 9.5 && Math.abs(this.truckSteerAngle) > 0.34 ? 0.65 : 0;
     const hardBrake = isBraking && absSpeed > 5.5 ? 0.9 : 0;
     const screech = Math.max(hardCorner, hardBrake);
     soundEngine.updateVehicleAudio(
-      this.playing && !this.serviceWindowFocus,
+      this.playing && !this.serviceWindowFocus && !this.keyTurnSession,
       speedNorm,
       Math.abs(throttleInput),
       screech,
     );
 
-    // Tire dust particles behind dual rear axles
     this.dustEmitTimer -= dt;
     if (absSpeed > 3.2 && this.dustEmitTimer <= 0) {
       const sinY = Math.sin(this.truckYaw);
       const cosY = Math.cos(this.truckYaw);
-      const rearX = this.truckX - sinY * 2.75;
-      const rearZ = this.truckZ - cosY * 2.75;
-      const dustScale = screech > 0.3 ? 0.92 : 0.52;
-      this.particles.emitDust(rearX + cosY * 1.1, 0.2, rearZ - sinY * 1.1, -sinY * 1.2, 0.25, -cosY * 1.2, dustScale);
-      this.particles.emitDust(rearX - cosY * 1.1, 0.2, rearZ + sinY * 1.1, -sinY * 1.2, 0.25, -cosY * 1.2, dustScale);
+      const rearX = this.truckX - sinY * 2.45;
+      const rearZ = this.truckZ - cosY * 2.45;
+      const dustScale = screech > 0.3 ? 0.9 : 0.5;
+      this.particles.emitDust(rearX + cosY * 1.05, truckGroundY + 0.18, rearZ - sinY * 1.05, -sinY * 1.2, 0.24, -cosY * 1.2, dustScale);
+      this.particles.emitDust(rearX - cosY * 1.05, truckGroundY + 0.18, rearZ + sinY * 1.05, -sinY * 1.2, 0.24, -cosY * 1.2, dustScale);
       this.dustEmitTimer = screech > 0.3 ? 0.045 : 0.11;
     }
   }
 
-  /** Physically articulated trailer-towing physics with realistic swing lag, brake lights & suspension dip */
   private stepTowedCar(dt: number, towed: ActiveViolator): void {
     const hitch = this.getTruckRearWinchWorld();
-    const cableSpacing = 0.62;
-    const targetDist = towed.car.halfLength + cableSpacing;
+    const targetDist = towed.car.halfLength + 0.62;
 
     const dx = hitch.x - towed.x;
     const dz = hitch.z - towed.z;
@@ -1555,7 +1519,6 @@ export class GameWorldEngine {
     if (dist > 0.05) {
       const desiredYaw = Math.atan2(dx, dz);
       const yawDiff = normalizeAngle(desiredYaw - towed.yaw);
-      // Realistic articulated trailer pivot: responds smoothly to truck velocity so it swings naturally on turns!
       const pivotRate = 2.4 + Math.min(8.0, Math.abs(this.truckSpeed) * 0.48);
       towed.yaw = normalizeAngle(towed.yaw + yawDiff * Math.min(1, dt * pivotRate));
 
@@ -1572,22 +1535,18 @@ export class GameWorldEngine {
       towed.z = resolved.z;
     }
 
-    if (towed.suspensionDip > 0) {
-      towed.suspensionDip = Math.max(0, towed.suspensionDip - dt * 2.8);
-    }
+    if (towed.suspensionDip > 0) towed.suspensionDip = Math.max(0, towed.suspensionDip - dt * 2.8);
 
-    const carGroundY = this.getGroundY(towed.x, towed.z) > 0.05 ? 0.1 : 0.0;
+    const carGroundY = this.getGroundY(towed.x, towed.z);
     towed.car.root.position.set(towed.x, carGroundY, towed.z);
     towed.car.root.rotation.y = towed.yaw;
-    const dipBounce = Math.sin(towed.suspensionDip * Math.PI) * 0.18;
-    towed.car.bodyGroup.position.y = this.boomElevation * 0.28 - dipBounce;
-    towed.car.bodyGroup.rotation.x = -this.boomElevation * 0.09 + dipBounce * 0.35;
+    const dipBounce = Math.sin(towed.suspensionDip * Math.PI) * 0.16;
+    towed.car.bodyGroup.position.y = this.boomElevation * 0.26 - dipBounce;
+    towed.car.bodyGroup.rotation.x = -this.boomElevation * 0.085 + dipBounce * 0.32;
     towed.car.brakeLightMat.emissiveIntensity = this.truckBraking ? 2.8 : 0.45;
 
-    const wheelDelta = (this.truckSpeed * dt) / 0.36;
-    for (const w of towed.car.wheelMeshes) {
-      w.rotation.x += wheelDelta;
-    }
+    const wheelDelta = (this.truckSpeed * dt) / 0.35;
+    for (const w of towed.car.wheelMeshes) w.rotation.x += wheelDelta;
   }
 
   private stepDriverWalking(dt: number, moveX: number, moveY: number): void {
@@ -1606,11 +1565,10 @@ export class GameWorldEngine {
       const nx = dirX / len;
       const nz = dirZ / len;
 
-      const speed = 7.2 * inputMag;
+      const speed = 6.4 * inputMag;
       const nextX = this.driverX + nx * speed * dt;
       const nextZ = this.driverZ + nz * speed * dt;
 
-      // Solid sliding collision against EVERY building, wall, pole, tree, fence, counter, traffic car & truck!
       const dynObs = this.buildDynamicObstacles(false);
       const resolved = this.worldRig.collision.resolveCircle(
         nextX,
@@ -1627,21 +1585,21 @@ export class GameWorldEngine {
       const yawDiff = normalizeAngle(targetYaw - this.driverYaw);
       this.driverYaw = normalizeAngle(this.driverYaw + yawDiff * (1 - Math.exp(-dt * 14)));
 
-      this.driverWalkPhase += dt * 11.5 * inputMag;
+      this.driverWalkPhase += dt * 11.0 * inputMag;
       const stepIdx = Math.floor(this.driverWalkPhase / Math.PI);
       if (stepIdx !== this.lastFootstepStep) {
         this.lastFootstepStep = stepIdx;
         soundEngine.playFootstep(stepIdx % 2 === 0);
         const gy = this.getGroundY(this.driverX, this.driverZ);
-        this.particles.emitDust(this.driverX, gy + 0.08, this.driverZ, -nx * 0.6, 0.16, -nz * 0.6, 0.3);
+        this.particles.emitDust(this.driverX, gy + 0.07, this.driverZ, -nx * 0.5, 0.14, -nz * 0.5, 0.28);
       }
 
-      const swing = Math.sin(this.driverWalkPhase) * 0.62;
+      const swing = Math.sin(this.driverWalkPhase) * 0.58;
       this.driver.leftLeg.rotation.x = swing;
       this.driver.rightLeg.rotation.x = -swing;
-      this.driver.leftArm.rotation.x = -swing * 0.78;
-      this.driver.rightArm.rotation.x = swing * 0.78;
-      this.driver.bodyGroup.position.y = Math.abs(Math.cos(this.driverWalkPhase)) * 0.065;
+      this.driver.leftArm.rotation.x = -swing * 0.74;
+      this.driver.rightArm.rotation.x = swing * 0.74;
+      this.driver.bodyGroup.position.y = Math.abs(Math.cos(this.driverWalkPhase)) * 0.055;
     } else {
       const idleDamp = 1 - Math.exp(-dt * 10);
       this.driver.leftLeg.rotation.x *= 1 - idleDamp;
@@ -1657,20 +1615,17 @@ export class GameWorldEngine {
   }
 
   private computeContextualAction(): ContextualAction {
-    if (this.hookingTarget) {
+    if (this.hookingTarget || this.keyTurnSession) {
       return { type: 'none', label: '' };
     }
 
     const px = this.playerMode === 'driving' ? this.truckX : this.driverX;
     const pz = this.playerMode === 'driving' ? this.truckZ : this.driverZ;
 
-    // 1. Inside Walkable Impound Office: Physical Cash Box OR Service Counter Dialogue!
     if (this.playerMode === 'walking') {
-      if (this.pendingCashBoxAmount > 0) {
-        const cashDist = Math.hypot(
-          px - this.worldRig.cashBoxPos.x,
-          pz - this.worldRig.cashBoxPos.z,
-        );
+      // 1. Physical Cash Box on counter (behind counter when payment is ready!)
+      if (this.pendingCashBoxAmount > 0 && px > 39.2) {
+        const cashDist = Math.hypot(px - this.worldRig.cashBoxPos.x, pz - this.worldRig.cashBoxPos.z);
         if (cashDist <= this.worldRig.cashBoxRadius) {
           return {
             type: 'cash_box',
@@ -1680,25 +1635,44 @@ export class GameWorldEngine {
         }
       }
 
-      const deskDist = Math.hypot(
-        px - this.worldRig.serviceDeskPos.x,
-        pz - this.worldRig.serviceDeskPos.z,
+      // 2. Service Counter Conversation (player must be BEHIND the counter x > 39.2!)
+      if (px > 39.2) {
+        const deskDist = Math.hypot(
+          px - this.worldRig.serviceDeskPos.x,
+          pz - this.worldRig.serviceDeskPos.z,
+        );
+        if (deskDist <= this.worldRig.serviceDeskRadius) {
+          return {
+            type: 'service_window',
+            label: this.pendingClaimsCount > 0 ? 'Talk to Citizen' : 'Impound Desk',
+            sublabel:
+              this.pendingClaimsCount > 0
+                ? this.worldRig.isCustomerAtCounter()
+                  ? `${this.pendingClaimsCount} citizen at counter`
+                  : 'Customer walking in…'
+                : 'View shift status',
+          };
+        }
+      }
+
+      // 3. Interactive Hinged Brass-Lock Staff Door (unlock from lobby OR lock/unlock behind counter!)
+      const doorDist = Math.hypot(
+        px - this.worldRig.staffDoorPos.x,
+        pz - this.worldRig.staffDoorPos.z,
       );
-      if (deskDist <= this.worldRig.serviceDeskRadius) {
+      if (doorDist <= this.worldRig.staffDoorRadius) {
+        const locked = this.worldRig.isStaffDoorLocked();
         return {
-          type: 'service_window',
-          label: this.pendingClaimsCount > 0 ? 'Talk to Citizen' : 'Impound Desk',
-          sublabel:
-            this.pendingClaimsCount > 0
-              ? this.worldRig.isCustomerAtCounter()
-                ? `${this.pendingClaimsCount} citizen waiting at glass`
-                : 'Customer walking up to counter…'
-              : 'Open Impound Dispatch Log',
+          type: 'staff_door',
+          label: locked ? 'Unlock Door' : 'Lock Door',
+          sublabel: locked
+            ? 'Turn brass key clockwise to enter staff area'
+            : 'Close & turn key counter-clockwise',
         };
       }
     }
 
-    // 2. Manual Unhook / Deposit (MUST be on foot near rear winch / hooked car bumper!)
+    // 4. Manual Unhook / Deposit on foot near rear winch / bumper
     if (this.towedViolator) {
       const dropDist = Math.hypot(
         this.truckX - this.worldRig.dropOffCenter.x,
@@ -1709,13 +1683,12 @@ export class GameWorldEngine {
         const bumper = this.getViolatorFrontBumperWorld(this.towedViolator);
         const midX = (winch.x + bumper.x) * 0.5;
         const midZ = (winch.z + bumper.z) * 0.5;
-        const distToHitch = Math.hypot(this.driverX - midX, this.driverZ - midZ);
-        if (distToHitch <= 3.6) {
+        if (Math.hypot(this.driverX - midX, this.driverZ - midZ) <= 3.6) {
           if (dropDist <= this.worldRig.dropOffRadius) {
             return {
               type: 'deposit_car',
               label: 'Unhook & Deposit',
-              sublabel: `Release ${this.towedViolator.car.label} into lot`,
+              sublabel: `Park ${this.towedViolator.car.label} into impound lot`,
               targetId: this.towedViolator.slotId,
             };
           }
@@ -1730,19 +1703,20 @@ export class GameWorldEngine {
       return { type: 'none', label: '' };
     }
 
-    // 3. Grounded 4-Step Manual Towing (NO teleport-hooking while driving!)
+    // 5. Manual 4-Step Attach Hook on foot
     if (this.playerMode === 'walking') {
       const winch = this.getTruckRearWinchWorld();
-      const maxWinchRange = 6.8 + (this.winchLevel - 1) * 0.7;
+      const maxWinchRange = 6.5 + (this.winchLevel - 1) * 0.6;
 
       let nearest: ActiveViolator | null = null;
       let nearestBumperDist = Infinity;
       for (const v of this.activeViolators) {
         if (v.state !== 'parked') continue;
         const bumper = this.getViolatorFrontBumperWorld(v);
-        const dBumper = Math.hypot(this.driverX - bumper.x, this.driverZ - bumper.z);
-        const dCenter = Math.hypot(this.driverX - v.x, this.driverZ - v.z);
-        const d = Math.min(dBumper, dCenter);
+        const d = Math.min(
+          Math.hypot(this.driverX - bumper.x, this.driverZ - bumper.z),
+          Math.hypot(this.driverX - v.x, this.driverZ - v.z),
+        );
         if (d < nearestBumperDist) {
           nearestBumperDist = d;
           nearest = v;
@@ -1751,9 +1725,11 @@ export class GameWorldEngine {
 
       if (nearest && nearestBumperDist <= 3.2) {
         const bumper = this.getViolatorFrontBumperWorld(nearest);
-        const winchToBumper = Math.hypot(winch.x - bumper.x, winch.z - bumper.z);
-        const winchToCenter = Math.hypot(winch.x - nearest.x, winch.z - nearest.z);
-        if (Math.min(winchToBumper, winchToCenter) <= maxWinchRange) {
+        const winchDist = Math.min(
+          Math.hypot(winch.x - bumper.x, winch.z - bumper.z),
+          Math.hypot(winch.x - nearest.x, winch.z - nearest.z),
+        );
+        if (winchDist <= maxWinchRange) {
           return {
             type: 'hook_car',
             label: 'Attach Hook',
@@ -1778,10 +1754,24 @@ export class GameWorldEngine {
       this.camShakeTrauma = Math.max(0, this.camShakeTrauma - dt * 1.85);
     }
 
-    // Cinematic Impound Office interior counter framing while talking to customer!
+    // 1. Tight Close-Up Camera on Brass Lock Cylinder & Key during Staff Door Key-Turn!
+    if (this.keyTurnSession) {
+      const lp = this.worldRig.staffDoorLockPos;
+      const sideSign = this.keyTurnSession.fromStaffSide ? 1 : -1;
+      this.scratchTarget.set(lp.x + sideSign * 0.05, lp.y, lp.z);
+      this.scratchCamDesired.set(lp.x + sideSign * 0.78, lp.y + 0.08, lp.z + 0.14);
+      const damp = 1 - Math.exp(-dt * 9.0);
+      this.camFocusCurrent.lerp(this.scratchTarget, damp);
+      this.camera.position.lerp(this.scratchCamDesired, damp);
+      this.camera.lookAt(this.camFocusCurrent);
+      this.updateShadowFrustumCenter(lp.x, lp.z);
+      return;
+    }
+
+    // 2. Open Counter Conversation Framing (shows citizen's detailed face clearly above bottom subtitles!)
     if (this.serviceWindowFocus) {
-      this.scratchTarget.set(38.5, 1.8, -20.4);
-      this.scratchCamDesired.set(42.4, 2.35, -18.2);
+      this.scratchTarget.set(37.75, 1.54, -20.5);
+      this.scratchCamDesired.set(40.45, 1.66, -20.15);
       const damp = 1 - Math.exp(-dt * 6.5);
       this.camFocusCurrent.lerp(this.scratchTarget, damp);
       this.camera.position.lerp(this.scratchCamDesired, damp);
@@ -1791,14 +1781,13 @@ export class GameWorldEngine {
       return;
     }
 
+    // 3. Title Screen Showcase Orbit
     if (!this.playing) {
-      if (this.activePointerId === null) {
-        this.titleOrbitTheta += dt * 0.1;
-      }
-      const radius = 44.0;
+      if (this.activePointerId === null) this.titleOrbitTheta += dt * 0.1;
+      const radius = 38.0;
       const phi = 1.08;
       const focusX = 14.0;
-      const focusY = 4.2;
+      const focusY = 3.8;
       const focusZ = -18.0;
       const sinPhi = Math.sin(phi);
       this.camera.position.set(
@@ -1823,11 +1812,10 @@ export class GameWorldEngine {
     const focusX = this.playerMode === 'driving' ? this.truckX : this.driverX;
     const focusZ = this.playerMode === 'driving' ? this.truckZ : this.driverZ;
     const inOffice = this.playerMode === 'walking' && this.isInsideImpoundOffice(focusX, focusZ);
-    const focusY = this.playerMode === 'driving' ? 2.15 : inOffice ? 1.55 : 1.52;
+    const focusY = this.playerMode === 'driving' ? 2.0 : inOffice ? 1.48 : 1.45;
 
-    // Smooth interior camera pullback so ceiling roof NEVER obstructs view inside the Impound Office!
-    const desiredDist = inOffice ? Math.min(this.camDistance, 4.0) : this.camDistance;
-    const desiredPitch = inOffice ? Math.min(this.camPitch, 0.24) : this.camPitch;
+    const desiredDist = inOffice ? Math.min(this.camDistance, 3.6) : this.camDistance;
+    const desiredPitch = inOffice ? Math.min(this.camPitch, 0.22) : this.camPitch;
 
     const focusDamp = 1 - Math.exp(-dt * 9.5);
     this.scratchTarget.set(focusX, focusY, focusZ);
@@ -1842,9 +1830,8 @@ export class GameWorldEngine {
     let camZ = this.camFocusCurrent.z + Math.cos(this.camYaw) * horiz;
 
     if (inOffice) {
-      // Keep camera safely below the 4.2m office roof & inside interior walls!
       const b = this.worldRig.officeInteriorBounds;
-      camY = Math.min(camY, 3.65);
+      camY = Math.min(camY, 3.45);
       camX = Math.max(b.minX + 0.65, Math.min(b.maxX - 0.65, camX));
       camZ = Math.max(b.minZ + 0.65, Math.min(b.maxZ - 0.65, camZ));
     }
@@ -1860,7 +1847,7 @@ export class GameWorldEngine {
 
   private applyCameraShakeOffset(): void {
     if (this.camShakeTrauma <= 0.005) return;
-    const shake = this.camShakeTrauma * this.camShakeTrauma * 0.4;
+    const shake = this.camShakeTrauma * this.camShakeTrauma * 0.38;
     const t = this.elapsedSeconds * 52;
     this.camera.position.x += Math.sin(t * 1.1) * shake;
     this.camera.position.y += Math.cos(t * 1.7) * shake * 0.65;
@@ -1868,6 +1855,9 @@ export class GameWorldEngine {
   }
 
   private animateWorldDetails(elapsed: number, dt: number): void {
+    const px = this.playerMode === 'driving' ? this.truckX : this.driverX;
+    const pz = this.playerMode === 'driving' ? this.truckZ : this.driverZ;
+
     this.skyRig.update(elapsed);
     this.worldRig.update(
       elapsed,
@@ -1875,6 +1865,8 @@ export class GameWorldEngine {
       Boolean(this.towedViolator),
       this.pendingClaimsCount > 0,
       this.pendingCashBoxAmount > 0,
+      px,
+      pz,
     );
     this.particles.update(dt);
     this.gpsGuide.update(
@@ -1883,7 +1875,6 @@ export class GameWorldEngine {
       this.playing ? this.activeGpsTarget : null,
     );
 
-    // Update 14 AI Traffic Cars & 20 Detailed Pedestrians + Witness Dispatch Calls
     const reportedIds = new Set(this.dispatchCalls.map((c) => c.violatorId));
     this.witnessBuf.length = 0;
     for (let i = 0; i < this.activeViolators.length; i++) {
@@ -1898,9 +1889,8 @@ export class GameWorldEngine {
       }
     }
 
-    const px = this.playerMode === 'driving' ? this.truckX : this.driverX;
-    const pz = this.playerMode === 'driving' ? this.truckZ : this.driverZ;
     this.ambientCity.update(
+      elapsed,
       dt,
       px,
       pz,
@@ -1908,29 +1898,30 @@ export class GameWorldEngine {
       this.truckZ,
       this.towedViolator ? { x: this.towedViolator.x, z: this.towedViolator.z } : null,
       this.witnessBuf,
-      this.playing && this.witnessCallCooldown <= 0,
+      this.playing && this.witnessCallCooldown <= 0 && this.dispatchCalls.length < MAX_QUEUED_CALLS,
       (violatorId, witnessName) => this.handleWitnessReport(violatorId, witnessName),
     );
+
+    // Driver subtle natural blinking when walking
+    const blink = elapsed % 4.6 > 4.46 ? 0.95 : 0.05;
+    for (const lid of this.driver.eyelids) lid.scale.y = blink;
 
     // Rotating LED Amber Lightbar on Tow Truck
     const strobe = Math.sin(elapsed * (this.towedViolator ? 12.0 : 8.5));
     this.towTruck.beaconLeftMat.emissiveIntensity = strobe > 0 ? 3.2 : 0.45;
     this.towTruck.beaconRightMat.emissiveIntensity = strobe <= 0 ? 3.2 : 0.45;
     this.towTruck.beaconRotor.rotation.y = elapsed * 10.5;
-    this.towTruck.beaconLight.intensity = 1.6 + Math.abs(strobe) * 1.4;
+    this.towTruck.beaconLight.intensity = 1.5 + Math.abs(strobe) * 1.4;
 
-    // Blinking violator hazard flashers & subtle marker bob
     const hazardOn = Math.sin(elapsed * 6.4) > 0;
     for (let i = 0; i < this.activeViolators.length; i++) {
       const v = this.activeViolators[i];
-      for (const mat of v.car.hazardMats) {
-        mat.emissiveIntensity = hazardOn ? 2.4 : 0.25;
-      }
+      for (const mat of v.car.hazardMats) mat.emissiveIntensity = hazardOn ? 2.4 : 0.25;
       if (v.marker.visible) {
         const isTracked = this.activeGpsTarget?.kind === 'violator' && this.activeGpsTarget.id === v.slotId;
-        v.marker.position.y = 2.55 + Math.sin(elapsed * 3.4 + i) * 0.22;
+        v.marker.position.y = 2.45 + Math.sin(elapsed * 3.4 + i) * 0.2;
         v.marker.rotation.y = elapsed * (isTracked ? 3.4 : 1.6);
-        v.marker.scale.setScalar(isTracked ? 1.3 : 1.0);
+        v.marker.scale.setScalar(isTracked ? 1.28 : 1.0);
       }
     }
   }
@@ -1948,7 +1939,7 @@ export class GameWorldEngine {
     );
     const inDropOffZone = Boolean(this.towedViolator) && distToDrop <= this.worldRig.dropOffRadius;
 
-    let objectiveText = 'Patrol city or check Phone GPS for witness reports';
+    let objectiveText = 'Patrol city or wait for witness dispatch call';
     let objectiveDistance: number | null = null;
     let objectiveBearingRad: number | null = null;
 
@@ -1967,20 +1958,16 @@ export class GameWorldEngine {
         this.worldRig.dropOffCenter.x - px,
         this.worldRig.dropOffCenter.z - pz,
       );
-      if (inDropOffZone) {
-        objectiveText =
-          this.playerMode === 'driving'
-            ? 'In Drop-Off Bay — Exit Truck & walk to rear to Unhook'
-            : 'Walk to rear bumper & tap Unhook & Deposit';
-      } else {
-        objectiveText =
-          this.playerMode === 'walking'
-            ? 'Hooked! Enter Truck & drive to Car Dump Bay'
-            : 'Haul to Car Dump Drop-Off Bay';
-      }
+      objectiveText = inDropOffZone
+        ? this.playerMode === 'driving'
+          ? 'In Drop-Off Bay — Exit Truck & walk to rear to Unhook'
+          : 'Walk to rear bumper & tap Unhook & Deposit'
+        : this.playerMode === 'walking'
+          ? 'Hooked! Enter Truck & haul to Car Dump Bay'
+          : 'Haul to Car Dump Drop-Off Bay';
     } else if (this.towTruck.alignmentGuide.visible && this.playerMode === 'driving') {
       const winch = this.getTruckRearWinchWorld();
-      const maxWinch = 6.8 + (this.winchLevel - 1) * 0.7;
+      const maxWinch = 6.5 + (this.winchLevel - 1) * 0.6;
       let aligned = false;
       for (const v of this.activeViolators) {
         if (v.state !== 'parked') continue;
@@ -1992,7 +1979,7 @@ export class GameWorldEngine {
       }
       objectiveText = aligned
         ? 'Aligned! Exit Truck & walk to bumper to Attach Hook'
-        : 'Back rear winch close to target car bumper';
+        : 'Back rear winch within 6.5m of bumper';
     } else if (this.activeGpsTarget) {
       const d = Math.hypot(this.activeGpsTarget.x - px, this.activeGpsTarget.z - pz);
       objectiveDistance = Math.round(d);
@@ -2002,7 +1989,9 @@ export class GameWorldEngine {
           ? 'GPS → Car Dump Drop-Off Bay'
           : `GPS → ${this.activeGpsTarget.label}`;
     } else if (this.pendingClaimsCount > 0) {
-      objectiveText = 'Walk inside Impound Office counter to meet citizen';
+      objectiveText = this.worldRig.isStaffDoorLocked()
+        ? 'Enter Impound Office & unlock Staff Door to meet citizen'
+        : 'Step behind Impound Office counter to meet citizen';
       objectiveDistance = Math.round(
         Math.hypot(this.worldRig.serviceDeskPos.x - px, this.worldRig.serviceDeskPos.z - pz),
       );
@@ -2010,28 +1999,15 @@ export class GameWorldEngine {
         this.worldRig.serviceDeskPos.x - px,
         this.worldRig.serviceDeskPos.z - pz,
       );
-    } else {
-      let nearest: ActiveViolator | null = null;
-      let bestDist = Infinity;
-      for (const v of this.activeViolators) {
-        if (v.state !== 'parked') continue;
-        const d = Math.hypot(v.x - px, v.z - pz);
-        if (d < bestDist) {
-          bestDist = d;
-          nearest = v;
-        }
-      }
-      if (nearest) {
-        objectiveText = `${nearest.reason} · ${nearest.streetDesc}`;
-        objectiveDistance = Math.round(bestDist);
-        objectiveBearingRad = Math.atan2(nearest.x - px, nearest.z - pz);
-      }
+    } else if (this.activeViolators.length > 0) {
+      const nearest = this.activeViolators[0];
+      objectiveText = `${nearest.reason} · ${nearest.streetDesc}`;
+      objectiveDistance = Math.round(Math.hypot(nearest.x - px, nearest.z - pz));
+      objectiveBearingRad = Math.atan2(nearest.x - px, nearest.z - pz);
     }
 
     const reportedMap = new Map<string, DispatchCall>();
-    for (const call of this.dispatchCalls) {
-      reportedMap.set(call.violatorId, call);
-    }
+    for (const call of this.dispatchCalls) reportedMap.set(call.violatorId, call);
 
     const blips: MinimapBlip[] = [
       {
@@ -2074,10 +2050,10 @@ export class GameWorldEngine {
       });
     }
 
-    const impoundedBayCount = this.impoundedBayCars.filter(Boolean).length;
+    const impoundedBayCount = 4 + this.impoundedBayCars.filter(Boolean).length;
     const canEnterExitTruck =
       this.playerMode === 'driving' ||
-      Math.hypot(this.driverX - this.truckX, this.driverZ - this.truckZ) <= 5.8;
+      Math.hypot(this.driverX - this.truckX, this.driverZ - this.truckZ) <= 5.6;
 
     this.callbacks.onHudUpdate({
       mode: this.playerMode,
@@ -2123,14 +2099,14 @@ export class GameWorldEngine {
     const dt = Math.max(rawDeltaMs / 1000, 0.001);
     this.elapsedSeconds += dt;
 
-    if (this.playing) {
-      this.stepSimulation(dt);
-    }
-
+    if (this.playing) this.stepSimulation(dt);
     this.animateWorldDetails(this.elapsedSeconds, dt);
     this.updateCamera(dt);
 
-    if (this.settings.postProcessing) {
+    const usePost =
+      this.settings.postProcessing &&
+      (this.settings.preset === 'high' || this.settings.preset === 'ultra');
+    if (usePost) {
       this.composer.render();
     } else {
       this.renderer.render(this.scene, this.camera);
@@ -2191,14 +2167,10 @@ export class GameWorldEngine {
     }
     this.activeViolators.length = 0;
 
-    for (const bay of this.impoundedBayCars) {
-      bay?.tracker.dispose();
-    }
+    for (const bay of this.impoundedBayCars) bay?.tracker.dispose();
     this.impoundedBayCars.length = 0;
 
-    if (this.sunLight.shadow.map) {
-      this.sunLight.shadow.map.dispose();
-    }
+    if (this.sunLight.shadow.map) this.sunLight.shadow.map.dispose();
     this.composer.dispose();
     this.tracker.dispose();
     this.renderer.dispose();

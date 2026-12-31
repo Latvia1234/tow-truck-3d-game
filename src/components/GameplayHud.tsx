@@ -6,6 +6,7 @@ import {
   DollarSign,
   DoorOpen,
   Footprints,
+  KeyRound,
   Navigation,
   OctagonX,
   PhoneIncoming,
@@ -60,22 +61,24 @@ export function GameplayHud({
   const actionStyle =
     action.type === 'deposit_car' || action.type === 'cash_box'
       ? 'bg-meadow-green text-harbor-950 border-parchment/60 shadow-[0_0_24px_rgba(72,168,104,0.65)] animate-pulse'
-      : action.type === 'hook_car'
+      : action.type === 'hook_car' || action.type === 'staff_door'
         ? 'bg-amber-tow text-harbor-950 border-parchment/50 shadow-[0_0_20px_rgba(242,159,5,0.55)]'
         : action.type === 'service_window'
           ? 'bg-coastal-teal text-harbor-950 border-parchment/50 shadow-xl'
           : 'bg-harbor-900/88 text-parchment border-parchment/25 shadow-lg';
 
   const ActionIcon =
-    action.type === 'cash_box'
-      ? DollarSign
-      : action.type === 'deposit_car'
-        ? CheckCircle2
-        : action.type === 'hook_car'
-          ? Anchor
-          : action.type === 'service_window'
-            ? Building2
-            : Unlink;
+    action.type === 'staff_door'
+      ? KeyRound
+      : action.type === 'cash_box'
+        ? DollarSign
+        : action.type === 'deposit_car'
+          ? CheckCircle2
+          : action.type === 'hook_car'
+            ? Anchor
+            : action.type === 'service_window'
+              ? Building2
+              : Unlink;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 select-none">

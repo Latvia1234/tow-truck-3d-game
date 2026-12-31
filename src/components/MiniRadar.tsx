@@ -4,7 +4,7 @@ interface MiniRadarProps {
   hud: GameplayHudState;
 }
 
-const WORLD_SPAN = 132; // maps -132..+132 into radar circle
+const WORLD_SPAN = 124; // maps -124..+124 into radar circle
 
 export function MiniRadar({ hud }: MiniRadarProps) {
   const size = 104;
@@ -27,8 +27,8 @@ export function MiniRadar({ hud }: MiniRadarProps) {
       style={{ width: size, height: size }}
     >
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
-        {/* Expanded 5x5 city road grid reference lines */}
-        {[-112, -56, 0, 56, 112].map((axis) => {
+        {/* Non-overlapping 4x4 city road grid reference lines (54m pitch) */}
+        {[-108, -54, 0, 54, 108].map((axis) => {
           const p = center + axis * scale;
           return (
             <g key={axis} stroke="rgba(247,243,233,0.16)" strokeWidth="2">

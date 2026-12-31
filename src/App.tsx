@@ -14,6 +14,7 @@ import {
   type GraphicsSettings,
   type ImpoundDepositPayload,
   type ImpoundRecord,
+  type KeyTurnSession,
   type PendingCashBoxPayout,
   type PerformanceMetrics,
   type ServiceEncounter,
@@ -33,6 +34,7 @@ import { AccountDrawer } from './components/AccountDrawer';
 import { FpsOverlay } from './components/FpsOverlay';
 import { GameplayHud } from './components/GameplayHud';
 import { ServiceWindowModal, type EncounterOutcome } from './components/ServiceWindowModal';
+import { KeyTurnOverlay } from './components/KeyTurnOverlay';
 import { SmartphoneOverlay } from './components/SmartphoneOverlay';
 import { FloatingPopups, type FloatingPopupItem } from './components/FloatingPopups';
 
@@ -48,22 +50,22 @@ const INITIAL_HUD: GameplayHudState = {
   towedCarViolation: null,
   inDropOffZone: false,
   distanceToDropOff: 0,
-  activeViolatorsCount: 2,
-  impoundedBayCount: 0,
-  maxImpoundBays: 6,
+  activeViolatorsCount: 1,
+  impoundedBayCount: 4,
+  maxImpoundBays: 8,
   pendingClaimsCount: 0,
   action: { type: 'none', label: '' },
-  objectiveText: 'Patrol city or check Phone GPS for witness reports',
+  objectiveText: 'Patrol city or wait for witness dispatch call',
   objectiveDistance: null,
   objectiveBearingRad: null,
   playerX: 3.5,
-  playerZ: -12.5,
+  playerZ: -13.5,
   playerHeading: 0,
   truckX: 3.5,
-  truckZ: -12.5,
+  truckZ: -13.5,
   cameraYaw: 0,
-  dropOffX: 19.5,
-  dropOffZ: -19.0,
+  dropOffX: 19.0,
+  dropOffZ: -18.5,
   blips: [],
   violators: [],
   dispatchCalls: [],
@@ -85,6 +87,7 @@ export function App() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [phoneOpen, setPhoneOpen] = useState(false);
   const [serviceWindowOpen, setServiceWindowOpen] = useState(false);
+  const [keyTurnSession, setKeyTurnSession] = useState<KeyTurnSession | null>(null);
   const [metrics, setMetrics] = useState<PerformanceMetrics | null>(null);
   const [hud, setHud] = useState<GameplayHudState>(INITIAL_HUD);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -412,8 +415,9 @@ export function App() {
       <CityBackdrop
         ref={worldRef}
         graphicsSettings={profile.graphicsSettings}
-        playing={Boolean(user && isPlaying && !serviceWindowOpen)}
+        playing={Boolean(user && isPlaying && !serviceWindowOpen && !keyTurnSession)}
         serviceWindowFocus={Boolean(user && isPlaying && serviceWindowOpen)}
+        keyTurnSession={isPlaying ? keyTurnSession : null}
         truckLevel={profile.truckLevel}
         winchLevel={profile.winchLevel}
         payoutLevel={profile.payoutLevel}
@@ -428,6 +432,12 @@ export function App() {
           setServiceWindowOpen(true);
         }}
         onCollectCashBox={handleCollectCashBox}
+        onStartKeyTurn={(session) => {
+          soundEngine.playUiClick();
+          setPhoneOpen(false);
+          setActiveDrawer('none');
+          setKeyTurnSession(session);
+        }}
         onTogglePhone={handleTogglePhone}
         onToast={showToast}
       />
@@ -436,7 +446,9 @@ export function App() {
       <FloatingPopups items={popups} />
 
       {/* Live FPS & Resolution Telemetry */}
-      {user && profile.graphicsSettings.showFps && !phoneOpen && <FpsOverlay metrics={metrics} />}
+      {user && profile.graphicsSettings.showFps && !phoneOpen && !keyTurnSession && (
+        <FpsOverlay metrics={metrics} />
+      )}
 
       {/* Auth Boot Spinner */}
       {!authReady && (
@@ -479,6 +491,7 @@ export function App() {
                 soundEngine.playUiClick();
                 setActiveDrawer('none');
                 setServiceWindowOpen(false);
+                setKeyTurnSession(null);
                 setPhoneOpen(false);
                 setIsPlaying(true);
               }}
@@ -491,7 +504,7 @@ export function App() {
                 setActiveDrawer((prev) => (prev === 'account' ? 'none' : 'account'));
               }}
             />
-          ) : (
+          ) : !keyTurnSession && !serviceWindowOpen ? (
             <GameplayHud
               profile={profile}
               hud={hud}
@@ -500,6 +513,7 @@ export function App() {
               onExitToTitle={() => {
                 soundEngine.playUiClick();
                 setServiceWindowOpen(false);
+                setKeyTurnSession(null);
                 setPhoneOpen(false);
                 setActiveDrawer('none');
                 setIsPlaying(false);
@@ -521,9 +535,21 @@ export function App() {
               onPrimaryAction={() => worldRef.current?.triggerPrimaryAction()}
               onEnterExitTruck={() => worldRef.current?.toggleEnterExitTruck()}
             />
+          ) : null}
+
+          {isPlaying && keyTurnSession && (
+            <KeyTurnOverlay
+              session={keyTurnSession}
+              onProgressChange={(p) => worldRef.current?.setKeyTurnProgress(p)}
+              onComplete={(mode) => {
+                worldRef.current?.completeKeyTurn(mode);
+                setKeyTurnSession(null);
+              }}
+              onCancel={() => setKeyTurnSession(null)}
+            />
           )}
 
-          {isPlaying && phoneOpen && (
+          {isPlaying && phoneOpen && !keyTurnSession && !serviceWindowOpen && (
             <SmartphoneOverlay
               profile={profile}
               hud={hud}

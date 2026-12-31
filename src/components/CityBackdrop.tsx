@@ -4,6 +4,7 @@ import type {
   GameplayHudState,
   GraphicsSettings,
   ImpoundDepositPayload,
+  KeyTurnSession,
   PerformanceMetrics,
 } from '../types/game';
 
@@ -20,12 +21,15 @@ export interface GameWorldHandle {
   releaseImpoundBays: (bayIndices: number[]) => void;
   triggerCameraShake: (trauma?: number) => void;
   triggerCashBoxOpened: () => void;
+  setKeyTurnProgress: (progress: number) => void;
+  completeKeyTurn: (mode: 'unlock' | 'lock') => void;
 }
 
 interface CityBackdropProps {
   graphicsSettings: GraphicsSettings;
   playing: boolean;
   serviceWindowFocus: boolean;
+  keyTurnSession: KeyTurnSession | null;
   truckLevel: number;
   winchLevel: number;
   payoutLevel: number;
@@ -36,6 +40,7 @@ interface CityBackdropProps {
   onImpoundDeposit: (payload: ImpoundDepositPayload) => void;
   onOpenServiceWindow: () => void;
   onCollectCashBox: () => void;
+  onStartKeyTurn: (session: KeyTurnSession) => void;
   onTogglePhone: () => void;
   onToast: (message: string) => void;
 }
@@ -45,6 +50,7 @@ export const CityBackdrop = forwardRef<GameWorldHandle, CityBackdropProps>(funct
     graphicsSettings,
     playing,
     serviceWindowFocus,
+    keyTurnSession,
     truckLevel,
     winchLevel,
     payoutLevel,
@@ -55,6 +61,7 @@ export const CityBackdrop = forwardRef<GameWorldHandle, CityBackdropProps>(funct
     onImpoundDeposit,
     onOpenServiceWindow,
     onCollectCashBox,
+    onStartKeyTurn,
     onTogglePhone,
     onToast,
   },
@@ -69,6 +76,7 @@ export const CityBackdrop = forwardRef<GameWorldHandle, CityBackdropProps>(funct
     onImpoundDeposit,
     onOpenServiceWindow,
     onCollectCashBox,
+    onStartKeyTurn,
     onTogglePhone,
     onToast,
   });
@@ -78,6 +86,7 @@ export const CityBackdrop = forwardRef<GameWorldHandle, CityBackdropProps>(funct
     onImpoundDeposit,
     onOpenServiceWindow,
     onCollectCashBox,
+    onStartKeyTurn,
     onTogglePhone,
     onToast,
   };
@@ -97,6 +106,8 @@ export const CityBackdrop = forwardRef<GameWorldHandle, CityBackdropProps>(funct
       releaseImpoundBays: (bayIndices) => engineRef.current?.releaseImpoundBays(bayIndices),
       triggerCameraShake: (trauma) => engineRef.current?.triggerCameraShake(trauma),
       triggerCashBoxOpened: () => engineRef.current?.triggerCashBoxOpened(),
+      setKeyTurnProgress: (p) => engineRef.current?.setKeyTurnProgress(p),
+      completeKeyTurn: (mode) => engineRef.current?.completeKeyTurn(mode),
     }),
     [],
   );
@@ -111,6 +122,7 @@ export const CityBackdrop = forwardRef<GameWorldHandle, CityBackdropProps>(funct
       onImpoundDeposit: (p) => callbacksRef.current.onImpoundDeposit(p),
       onOpenServiceWindow: () => callbacksRef.current.onOpenServiceWindow(),
       onCollectCashBox: () => callbacksRef.current.onCollectCashBox(),
+      onStartKeyTurn: (s) => callbacksRef.current.onStartKeyTurn(s),
       onTogglePhone: () => callbacksRef.current.onTogglePhone(),
       onToast: (msg) => callbacksRef.current.onToast(msg),
     });
@@ -120,7 +132,6 @@ export const CityBackdrop = forwardRef<GameWorldHandle, CityBackdropProps>(funct
       engine.dispose();
       engineRef.current = null;
     };
-    // Mount WebGL context once; subsequent updates mutate engine state cleanly
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -135,6 +146,10 @@ export const CityBackdrop = forwardRef<GameWorldHandle, CityBackdropProps>(funct
   useEffect(() => {
     engineRef.current?.setServiceWindowFocus(serviceWindowFocus);
   }, [serviceWindowFocus]);
+
+  useEffect(() => {
+    engineRef.current?.setKeyTurnFocus(keyTurnSession);
+  }, [keyTurnSession]);
 
   useEffect(() => {
     engineRef.current?.setProfileLevels(truckLevel, winchLevel, payoutLevel);

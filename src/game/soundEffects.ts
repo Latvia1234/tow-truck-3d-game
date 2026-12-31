@@ -392,6 +392,17 @@ class GameSoundEngine {
     this.playTone(493.88, 0.22, 0.2, 0.04, 'sawtooth');
   }
 
+  /** Crisp brass lock tumbler click-clack and deadbolt slide for Impound Office staff door */
+  public playKeyTurn(unlocking: boolean): void {
+    // Brass pin clicks
+    this.playNoiseBurst(0.0, 0.045, 0.1, 2400, 'bandpass');
+    this.playTone(unlocking ? 980 : 860, 0.02, 0.05, 0.08, 'triangle', unlocking ? 1240 : 680);
+    // Heavy deadbolt clack
+    this.playNoiseBurst(0.11, 0.065, 0.13, 1450, 'bandpass');
+    this.playTone(unlocking ? 420 : 320, 0.11, 0.09, 0.12, 'square', unlocking ? 580 : 210);
+    this.playTone(unlocking ? 180 : 145, 0.16, 0.1, 0.11, 'triangle', 85);
+  }
+
   public dispose(): void {
     this.silenceContinuous();
     try {

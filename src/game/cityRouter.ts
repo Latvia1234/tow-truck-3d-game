@@ -1,7 +1,7 @@
 import { CITY_ROAD_AXES } from '../scene/openCityBuilder';
 import type { RoutePoint } from '../types/game';
 
-const ROAD_AXES = CITY_ROAD_AXES; // [-112, -56, 0, 56, 112]
+const ROAD_AXES = CITY_ROAD_AXES; // [-108, -54, 0, 54, 108]
 
 interface GraphNode {
   id: number;
@@ -9,7 +9,6 @@ interface GraphNode {
   z: number;
 }
 
-// 25 canonical road intersections of the expanded 5x5 city avenue grid
 const INTERSECTIONS: GraphNode[] = [];
 let nextId = 0;
 for (const x of ROAD_AXES) {
@@ -31,7 +30,6 @@ function nearestAxis(val: number): number {
   return best;
 }
 
-/** Projects any world position cleanly onto the closest point on the 5x5 road network. */
 function projectOntoRoad(x: number, z: number): RoutePoint {
   const minAx = ROAD_AXES[0];
   const maxAx = ROAD_AXES[ROAD_AXES.length - 1];
@@ -40,13 +38,9 @@ function projectOntoRoad(x: number, z: number): RoutePoint {
   const ax = nearestAxis(clampedX);
   const az = nearestAxis(clampedZ);
 
-  const distToNS = Math.abs(clampedX - ax);
-  const distToEW = Math.abs(clampedZ - az);
-
-  if (distToNS <= distToEW) {
-    return { x: ax, z: clampedZ };
-  }
-  return { x: clampedX, z: az };
+  return Math.abs(clampedX - ax) <= Math.abs(clampedZ - az)
+    ? { x: ax, z: clampedZ }
+    : { x: clampedX, z: az };
 }
 
 function sameAxis(a: RoutePoint, b: RoutePoint): boolean {
@@ -55,11 +49,6 @@ function sameAxis(a: RoutePoint, b: RoutePoint): boolean {
   return sameX || sameZ;
 }
 
-/**
- * Computes a clean street-following GPS polyline along the expanded 5x5 city avenues
- * from `(startX, startZ)` to `(goalX, goalZ)`. Uses exact Dijkstra over the
- * 25-intersection + projected start/goal graph (< 0.04 ms per query).
- */
 export function computeCityRoute(
   startX: number,
   startZ: number,
@@ -75,8 +64,8 @@ export function computeCityRoute(
     ];
   }
 
-  // If routing into the Car Dump Drop-Off Bay, guide cleanly through South Gantry Entrance (19.5, 0)
-  const routeGoalX = isImpoundDestination ? 19.5 : goalX;
+  // Guide cleanly through Car Dump south gantry entrance (19.0, 0) -> (19.0, -8.0) -> Drop-Off Bay
+  const routeGoalX = isImpoundDestination ? 19.0 : goalX;
   const routeGoalZ = isImpoundDestination ? 0 : goalZ;
 
   const startRoad = projectOntoRoad(startX, startZ);
@@ -84,11 +73,8 @@ export function computeCityRoute(
 
   if (sameAxis(startRoad, goalRoad)) {
     const pts: RoutePoint[] = [{ x: startX, z: startZ }, startRoad, goalRoad];
-    if (isImpoundDestination) {
-      pts.push({ x: 19.5, z: -8.0 }, { x: goalX, z: goalZ });
-    } else {
-      pts.push({ x: goalX, z: goalZ });
-    }
+    if (isImpoundDestination) pts.push({ x: 19.0, z: -8.0 }, { x: goalX, z: goalZ });
+    else pts.push({ x: goalX, z: goalZ });
     return compactRoute(pts);
   }
 
@@ -134,11 +120,8 @@ export function computeCityRoute(
   path.reverse();
 
   const full: RoutePoint[] = [{ x: startX, z: startZ }, ...path];
-  if (isImpoundDestination) {
-    full.push({ x: 19.5, z: -8.0 }, { x: goalX, z: goalZ });
-  } else {
-    full.push({ x: goalX, z: goalZ });
-  }
+  if (isImpoundDestination) full.push({ x: 19.0, z: -8.0 }, { x: goalX, z: goalZ });
+  else full.push({ x: goalX, z: goalZ });
   return compactRoute(full);
 }
 
@@ -146,9 +129,7 @@ function compactRoute(points: RoutePoint[]): RoutePoint[] {
   const out: RoutePoint[] = [];
   for (const p of points) {
     const last = out[out.length - 1];
-    if (!last || Math.hypot(p.x - last.x, p.z - last.z) > 1.4) {
-      out.push(p);
-    }
+    if (!last || Math.hypot(p.x - last.x, p.z - last.z) > 1.4) out.push(p);
   }
   return out;
 }

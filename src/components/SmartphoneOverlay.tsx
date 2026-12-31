@@ -285,12 +285,12 @@ export function SmartphoneOverlay({
                 <rect width={MAP_SIZE} height={MAP_SIZE} fill="#1b3036" />
 
                 {[
-                  { x: -105, z: -105, w: 98, h: 98, label: 'DOWNTOWN', fill: '#23384a' },
-                  { x: 7, z: -49, w: 42, h: 42, label: 'CAR DUMP', fill: '#354032' },
-                  { x: 7, z: -105, w: 42, h: 42, label: 'FREIGHT', fill: '#2c3944' },
-                  { x: -105, z: 7, w: 98, h: 98, label: 'COMMERCIAL', fill: '#2a3c48' },
-                  { x: 7, z: 7, w: 98, h: 98, label: 'RESIDENTIAL', fill: '#253c38' },
-                  { x: 63, z: -105, w: 42, h: 98, label: 'EAST HILLS', fill: '#253c38' },
+                  { x: -101, z: -101, w: 94, h: 94, label: 'DOWNTOWN', fill: '#23384a' },
+                  { x: 7, z: -47, w: 40, h: 40, label: 'CAR DUMP', fill: '#354032' },
+                  { x: 7, z: -101, w: 40, h: 40, label: 'FREIGHT', fill: '#2c3944' },
+                  { x: -101, z: 7, w: 94, h: 94, label: 'COMMERCIAL', fill: '#2a3c48' },
+                  { x: 7, z: 7, w: 94, h: 94, label: 'RESIDENTIAL', fill: '#253c38' },
+                  { x: 61, z: -101, w: 40, h: 94, label: 'EAST HILLS', fill: '#253c38' },
                 ].map((blk) => {
                   const tl = worldToMap(blk.x, blk.z);
                   const br = worldToMap(blk.x + blk.w, blk.z + blk.h);
@@ -320,10 +320,10 @@ export function SmartphoneOverlay({
                   );
                 })}
 
-                {[-112, -56, 0, 56, 112].map((axis) => {
+                {[-108, -54, 0, 54, 108].map((axis) => {
                   const p = worldToMap(axis, axis);
-                  const lo = worldToMap(-118, -118);
-                  const hi = worldToMap(118, 118);
+                  const lo = worldToMap(-115, -115);
+                  const hi = worldToMap(115, 115);
                   return (
                     <g key={axis} stroke="#364656" strokeWidth={6} strokeLinecap="round">
                       <line x1={p.x} y1={lo.y} x2={p.x} y2={hi.y} />
@@ -332,10 +332,10 @@ export function SmartphoneOverlay({
                   );
                 })}
 
-                {[-112, -56, 0, 56, 112].map((axis) => {
+                {[-108, -54, 0, 54, 108].map((axis) => {
                   const p = worldToMap(axis, axis);
-                  const lo = worldToMap(-116, -116);
-                  const hi = worldToMap(116, 116);
+                  const lo = worldToMap(-112, -112);
+                  const hi = worldToMap(112, 112);
                   return (
                     <g
                       key={`d-${axis}`}
